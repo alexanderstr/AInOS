@@ -1,0 +1,16 @@
+[package]
+name = "loader"
+version = "0.1.0"
+edition = "2024"
+description = "Ainos loader: a small UEFI program that shows the splash screen, preloads files and starts the kernel"
+
+[dependencies]
+aex = { path = "../lib/aex" }
+bootinfo = { path = "../lib/bootinfo" }
+gfx = { path = "../lib/gfx" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

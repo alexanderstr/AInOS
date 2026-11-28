@@ -75,8 +75,8 @@ impl FileSystem {
         Ok(entries)
     }
 
-    /// Read a whole file into memory.
-    pub fn read(&self, name: &str) -> Result<Vec<u8>, &'static str> {
+    /// Read a whole file into memory, calling `progress(bytes_read)` after each chunk.
+    pub fn read(&self, name: &str, progress: &mut dyn FnMut(usize)) -> Result<Vec<u8>, &'static str> {
         // UEFI wants file names as UTF-16 ending in 0.
         let name16: Vec<u16> = name.encode_utf16().chain(core::iter::once(0)).collect();
 
@@ -84,13 +84,13 @@ impl FileSystem {
         unsafe {
             check(((*self.root).open)(self.root, &mut file, name16.as_ptr(), FILE_MODE_READ, 0))?;
         }
-        let result = read_open_file(file);
+        let result = read_open_file(file, progress);
         unsafe { ((*file).close)(file) };
         result
     }
 }
 
-fn read_open_file(file: *mut File) -> Result<Vec<u8>, &'static str> {
+fn read_open_file(file: *mut File, progress: &mut dyn FnMut(usize)) -> Result<Vec<u8>, &'static str> {
     // Ask the file's size.
     let mut buf: InfoBuffer = [0; 128];
     let mut size = size_of::<InfoBuffer>();
@@ -102,12 +102,12 @@ fn read_open_file(file: *mut File) -> Result<Vec<u8>, &'static str> {
         return Err("that is a folder, not a file");
     }
 
-    // Read it in chunks of up to 16 MB.
+    // Read it in chunks of up to 4 MB (small enough for a smooth progress bar).
     let total = info.file_size as usize;
     let mut data = vec![0u8; total];
     let mut done = 0;
     while done < total {
-        let mut chunk = (total - done).min(16 << 20);
+        let mut chunk = (total - done).min(4 << 20);
         unsafe {
             check(((*file).read)(file, &mut chunk, data[done..].as_mut_ptr() as *mut c_void))?;
         }
@@ -115,6 +115,7 @@ fn read_open_file(file: *mut File) -> Result<Vec<u8>, &'static str> {
             return Err("file ended early");
         }
         done += chunk;
+        progress(chunk);
     }
     Ok(data)
 }

@@ -1,0 +1,23 @@
+name     = "ainos.kernel"
+kind     = "kernel"
+version  = "0.1.0"
+arch     = "aarch64"
+summary  = "Ainos core kernel: owns the machine after UEFI exits; console, memory, built-in LLM."
+
+provides = [
+  "console.print(text: str)",
+  "console.read_line() -> str",
+  "memory.alloc(bytes: u64) -> ptr",
+  "ai.generate(prompt: str) -> str",
+]
+requires = [
+  "boot.info",          # memory map + preloaded files, from the loader
+  "boot.framebuffer",   # optional: screen
+  "device.pl011",       # serial port at boot.info.uart_base
+]
+
+[origin]
+built_by = "Claude Opus 5.5, with human approval"
+built_at = "2026-11-28"
+parent   = "none (first kernel)"
+approved = true

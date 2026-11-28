@@ -18,6 +18,12 @@ pub fn init(boot_services: *mut BootServices) {
     BOOT_SERVICES.store(boot_services, Ordering::Release);
 }
 
+/// Call right after ExitBootServices: from then on, allocating fails cleanly
+/// instead of calling into firmware that no longer exists.
+pub fn boot_services_gone() {
+    BOOT_SERVICES.store(null_mut(), Ordering::Release);
+}
+
 struct UefiAllocator;
 
 /// The firmware always returns 8-byte-aligned memory.
@@ -48,6 +54,9 @@ unsafe impl GlobalAlloc for UefiAllocator {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         let boot = BOOT_SERVICES.load(Ordering::Acquire);
+        if boot.is_null() {
+            return; // after ExitBootServices: memory now belongs to the kernel
+        }
         let raw = if layout.align() <= POOL_ALIGN {
             ptr
         } else {

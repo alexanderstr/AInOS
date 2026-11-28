@@ -1,0 +1,17 @@
+[package]
+name = "kernel"
+version = "0.1.0"
+edition = "2024"
+description = "The Ainos kernel: runs after UEFI is gone"
+
+[dependencies]
+aex = { path = "../lib/aex" }
+bootinfo = { path = "../lib/bootinfo" }
+gfx = { path = "../lib/gfx" }
+llm = { path = "../lib/llm" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

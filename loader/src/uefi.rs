@@ -54,9 +54,6 @@ pub struct TextOutput {
     pub output_string: extern "efiapi" fn(this: *mut TextOutput, text: *const u16) -> Status,
 }
 
-/// Scan code of the Delete key (from the UEFI specification).
-pub const SCAN_DELETE: u16 = 0x08;
-
 /// One keypress. Normal keys arrive in `unicode_char`; special keys (arrows,
 /// F1...) have `unicode_char == 0` and a `scan_code` instead.
 #[repr(C)]
@@ -84,7 +81,19 @@ pub struct TextInput {
 #[repr(C)]
 pub struct BootServices {
     pub header: TableHeader,
-    _unused_0_to_4: [usize; 5], // RaiseTPL ... GetMemoryMap
+    _unused_0_to_1: [usize; 2], // RaiseTPL, RestoreTPL
+    /// #2: get whole 4 KB pages, optionally at a specific address.
+    pub allocate_pages:
+        extern "efiapi" fn(alloc_type: u32, memory_type: u32, pages: usize, address: *mut u64) -> Status,
+    _unused_3: usize, // FreePages
+    /// #4: the memory map — which memory is free, used, reserved.
+    pub get_memory_map: extern "efiapi" fn(
+        size: *mut usize,
+        map: *mut u8,
+        key: *mut usize,
+        descriptor_size: *mut usize,
+        descriptor_version: *mut u32,
+    ) -> Status,
     /// #5: get `size` bytes of memory.
     pub allocate_pool: extern "efiapi" fn(memory_type: u32, size: usize, buffer: *mut *mut u8) -> Status,
     /// #6: give memory back.
@@ -97,10 +106,81 @@ pub struct BootServices {
     /// #16: "give me service <guid> attached to <handle>".
     pub handle_protocol:
         extern "efiapi" fn(handle: Handle, guid: *const Guid, interface: *mut *mut c_void) -> Status,
-    _unused_17_to_28: [usize; 12], // Reserved ... Stall
+    _unused_17_to_25: [usize; 9], // Reserved ... UnloadImage
+    /// #26: shut down boot services and hand the machine to the OS.
+    pub exit_boot_services: extern "efiapi" fn(image: Handle, map_key: usize) -> Status,
+    _unused_27: usize, // GetNextMonotonicCount
+    /// #28: wait this many microseconds.
+    pub stall: extern "efiapi" fn(microseconds: usize) -> Status,
     /// #29: the watchdog reboots the machine if an app runs "too long".
     pub set_watchdog_timer:
         extern "efiapi" fn(seconds: usize, code: u64, data_size: usize, data: *const u16) -> Status,
+    _unused_30_to_36: [usize; 7], // ConnectController ... LocateHandleBuffer
+    /// #37: "give me the first service <guid>, wherever it is".
+    pub locate_protocol:
+        extern "efiapi" fn(guid: *const Guid, registration: *mut c_void, interface: *mut *mut c_void) -> Status,
+}
+
+/// `allocate_pages` type: "exactly at this address".
+pub const ALLOCATE_ADDRESS: u32 = 2;
+
+/// One entry of the memory map. The firmware may use bigger entries than
+/// this struct — always step by the `descriptor_size` it reports.
+#[repr(C)]
+pub struct MemoryDescriptor {
+    pub memory_type: u32,
+    pub physical_start: u64,
+    pub virtual_start: u64,
+    pub number_of_pages: u64,
+    pub attribute: u64,
+}
+
+/// UEFI memory types we care about.
+pub mod memory_type {
+    pub const LOADER_CODE: u32 = 1;
+    pub const LOADER_DATA: u32 = 2;
+    pub const BOOT_SERVICES_CODE: u32 = 3;
+    pub const BOOT_SERVICES_DATA: u32 = 4;
+    pub const RUNTIME_SERVICES_CODE: u32 = 5;
+    pub const RUNTIME_SERVICES_DATA: u32 = 6;
+    pub const CONVENTIONAL: u32 = 7;
+}
+
+// ---------------------------------------------------------------------------
+// Graphics
+// ---------------------------------------------------------------------------
+
+/// "Graphics Output Protocol": the screen as a grid of pixels in memory.
+pub const GRAPHICS_OUTPUT_GUID: Guid =
+    Guid { a: 0x9042A9DE, b: 0x23DC, c: 0x4A38, d: [0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A] };
+
+#[repr(C)]
+pub struct GraphicsOutput {
+    _query_mode: usize,
+    _set_mode: usize,
+    _blt: usize,
+    pub mode: *mut GraphicsMode,
+}
+
+#[repr(C)]
+pub struct GraphicsMode {
+    pub max_mode: u32,
+    pub mode: u32,
+    pub info: *mut GraphicsModeInfo,
+    pub size_of_info: usize,
+    pub frame_buffer_base: u64,
+    pub frame_buffer_size: usize,
+}
+
+#[repr(C)]
+pub struct GraphicsModeInfo {
+    pub version: u32,
+    pub width: u32,
+    pub height: u32,
+    /// 0 = red-green-blue bytes, 1 = blue-green-red bytes, 2/3 = other (unsupported).
+    pub pixel_format: u32,
+    pub pixel_mask: [u32; 4],
+    pub pixels_per_scan_line: u32,
 }
 
 /// The UEFI System Table, up to the boot services pointer.

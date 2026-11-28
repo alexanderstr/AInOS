@@ -1,0 +1,7 @@
+[package]
+name = "aex"
+version = "0.1.0"
+edition = "2024"
+description = "AEX (Ainos EXecutable): read and build Ainos program files"
+
+[dependencies]

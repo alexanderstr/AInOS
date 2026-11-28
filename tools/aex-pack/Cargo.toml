@@ -1,0 +1,8 @@
+[package]
+name = "aex-pack"
+version = "0.1.0"
+edition = "2024"
+description = "Turns a compiled ELF program plus its text sections into an AEX file"
+
+[dependencies]
+aex = { path = "../../lib/aex" }

@@ -1,0 +1,197 @@
+//! The kernel console: text out to the serial port AND the screen; text in
+//! from the serial port.
+//!
+//! The screen part draws every character itself, pixel by pixel, using the
+//! Ainos font from `gfx` — no firmware involved.
+
+use crate::timer;
+use crate::uart::Uart;
+use bootinfo::{BootInfo, PIXEL_BGRX, PIXEL_NONE};
+use core::cell::{Cell, UnsafeCell};
+use gfx::font::{CELL_H, CELL_W};
+use gfx::{Rgb, Screen};
+
+const SCALE: usize = 2; // characters are 12×16 pixels on screen
+const BACKGROUND: Rgb = Rgb(16, 18, 28);
+const FOREGROUND: Rgb = Rgb(220, 224, 235);
+
+/// A text grid on the framebuffer, with a cursor and scrolling.
+struct ScreenConsole {
+    screen: Screen,
+    cols: usize,
+    rows: usize,
+    col: Cell<usize>,
+    row: Cell<usize>,
+}
+
+impl ScreenConsole {
+    fn cell_xy(&self, col: usize, row: usize) -> (usize, usize) {
+        (col * CELL_W * SCALE, row * CELL_H * SCALE)
+    }
+
+    fn put(&self, byte: u8) {
+        match byte {
+            b'\n' => self.newline(),
+            b'\r' => {}
+            // Non-ASCII text arrives as several UTF-8 bytes; the font only has
+            // ASCII, so show one '?' per character (skip continuation bytes).
+            0x80..=0xBF => {}
+            0xC0..=0xFF => self.put(b'?'),
+            0x08 => {
+                // backspace: step back and blank the cell
+                if self.col.get() > 0 {
+                    self.col.set(self.col.get() - 1);
+                    let (x, y) = self.cell_xy(self.col.get(), self.row.get());
+                    self.screen.fill_rect(x, y, CELL_W * SCALE, CELL_H * SCALE, BACKGROUND);
+                }
+            }
+            _ => {
+                let (x, y) = self.cell_xy(self.col.get(), self.row.get());
+                self.screen.draw_char(x, y, byte as char, SCALE, FOREGROUND, Some(BACKGROUND));
+                self.col.set(self.col.get() + 1);
+                if self.col.get() >= self.cols {
+                    self.newline();
+                }
+            }
+        }
+    }
+
+    fn newline(&self) {
+        self.col.set(0);
+        if self.row.get() + 1 >= self.rows {
+            self.screen.scroll_up(CELL_H * SCALE, BACKGROUND);
+        } else {
+            self.row.set(self.row.get() + 1);
+        }
+    }
+
+    /// A small bar under the current cell shows where typing goes.
+    fn cursor(&self, visible: bool) {
+        let (x, y) = self.cell_xy(self.col.get(), self.row.get());
+        let color = if visible { FOREGROUND } else { BACKGROUND };
+        self.screen.fill_rect(x, y + (CELL_H - 1) * SCALE, CELL_W * SCALE - SCALE, SCALE, color);
+    }
+
+    fn clear(&self) {
+        self.screen.clear(BACKGROUND);
+        self.col.set(0);
+        self.row.set(0);
+    }
+}
+
+pub struct Console {
+    uart: Uart,
+    screen: Option<ScreenConsole>,
+}
+
+/// The one console. Ainos runs on one CPU core with interrupts off, so
+/// nothing can access it concurrently.
+struct Global(UnsafeCell<Option<Console>>);
+unsafe impl Sync for Global {}
+static CONSOLE: Global = Global(UnsafeCell::new(None));
+
+fn console() -> Option<&'static Console> {
+    unsafe { (*CONSOLE.0.get()).as_ref() }
+}
+
+pub fn init(info: &BootInfo) {
+    let fb = info.framebuffer;
+    let screen = (fb.format != PIXEL_NONE && fb.base != 0).then(|| {
+        let screen = unsafe {
+            Screen::new(fb.base as *mut u32, fb.width as usize, fb.height as usize, fb.stride as usize, fb.format == PIXEL_BGRX)
+        };
+        let sc = ScreenConsole {
+            cols: screen.width / (CELL_W * SCALE),
+            rows: screen.height / (CELL_H * SCALE),
+            screen,
+            col: Cell::new(0),
+            row: Cell::new(0),
+        };
+        sc.clear();
+        sc
+    });
+    unsafe { *CONSOLE.0.get() = Some(Console { uart: Uart::new(info.uart_base as usize), screen }) };
+}
+
+/// Screen size in characters, if there is a screen.
+pub fn screen_size() -> Option<(usize, usize, usize, usize)> {
+    console()?.screen.as_ref().map(|s| (s.screen.width, s.screen.height, s.cols, s.rows))
+}
+
+pub fn print_bytes(text: &[u8]) {
+    let Some(c) = console() else { return };
+    if let Some(s) = &c.screen {
+        s.cursor(false);
+    }
+    for &b in text {
+        if b == b'\n' {
+            c.uart.write_byte(b'\r');
+        }
+        c.uart.write_byte(b);
+        if let Some(s) = &c.screen {
+            s.put(b);
+        }
+    }
+    if let Some(s) = &c.screen {
+        s.cursor(true);
+    }
+}
+
+pub fn print(text: &str) {
+    print_bytes(text.as_bytes());
+}
+
+pub fn print_fmt(args: core::fmt::Arguments) {
+    struct Writer;
+    impl core::fmt::Write for Writer {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            print(s);
+            Ok(())
+        }
+    }
+    let _ = core::fmt::write(&mut Writer, args);
+}
+
+pub fn clear() {
+    if let Some(s) = console().and_then(|c| c.screen.as_ref()) {
+        s.clear();
+        s.cursor(true);
+    }
+}
+
+/// Wait for one byte from the serial port, idling the CPU in between.
+fn read_byte() -> u8 {
+    let c = console().expect("console not initialized");
+    loop {
+        if let Some(b) = c.uart.try_read() {
+            return b;
+        }
+        timer::wait();
+    }
+}
+
+/// Read a line with echo and Backspace. Returns the text typed.
+pub fn read_line(buf: &mut [u8]) -> &str {
+    let mut len = 0;
+    loop {
+        match read_byte() {
+            b'\r' | b'\n' => {
+                print("\n");
+                break;
+            }
+            0x08 | 0x7F => {
+                if len > 0 {
+                    len -= 1;
+                    print_bytes(b"\x08 \x08");
+                }
+            }
+            b @ 0x20..=0x7E if len < buf.len() => {
+                buf[len] = b;
+                len += 1;
+                print_bytes(&[b]);
+            }
+            _ => {}
+        }
+    }
+    core::str::from_utf8(&buf[..len]).unwrap_or("")
+}

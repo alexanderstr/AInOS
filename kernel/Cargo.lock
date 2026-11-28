@@ -3,9 +3,24 @@
 version = 4
 
 [[package]]
-name = "ainos"
+name = "aex"
+version = "0.1.0"
+
+[[package]]
+name = "bootinfo"
+version = "0.1.0"
+
+[[package]]
+name = "gfx"
+version = "0.1.0"
+
+[[package]]
+name = "kernel"
 version = "0.1.0"
 dependencies = [
+ "aex",
+ "bootinfo",
+ "gfx",
  "llm",
 ]
 

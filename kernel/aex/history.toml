@@ -1,0 +1,10 @@
+[[history]]
+version = "0.1.0"
+parent  = "none"
+prompts = [
+  "i was thinking about our own kernel, so we are not limited by UEFI and create our own executable format",
+  "after the PE loader, can we call our kernel, and then our kernel will execute our programs?",
+  "can our PE loader display some sort of nice loading screen?",
+  "go ahead and execute decisions made",
+]
+summary = "First kernel: runs after ExitBootServices; serial + screen console, bump heap, exception handler, shell with ai."

@@ -3,8 +3,8 @@
 //!   cargo run --release --example run -- [options]
 //!
 //! Options:
-//!   -m <path>   model file      (default ../models/stories15M.bin)
-//!   -z <path>   tokenizer file  (default ../models/tokenizer.bin)
+//!   -m <path>   model file      (default ../../models/stories15M.bin)
+//!   -z <path>   tokenizer file  (default ../../models/tokenizer.bin)
 //!   -i <text>   prompt          (default "Once upon a time")
 //!   -t <float>  temperature     (default 1.0; 0 = always the same output)
 //!   -p <float>  top-p           (default 0.9)
@@ -16,8 +16,8 @@ use std::io::Write;
 use std::time::{Instant, SystemTime};
 
 fn main() {
-    let mut model = String::from("../models/stories15M.bin");
-    let mut tokenizer_path = String::from("../models/tokenizer.bin");
+    let mut model = String::from("../../models/stories15M.bin");
+    let mut tokenizer_path = String::from("../../models/tokenizer.bin");
     let mut prompt = String::from("Once upon a time");
     let mut temperature = 1.0f32;
     let mut top_p = 0.9f32;
