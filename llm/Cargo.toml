@@ -1,0 +1,13 @@
+[package]
+name = "llm"
+version = "0.1.0"
+edition = "2024"
+description = "Ainos LLM engine: a Rust port of llama2.c that needs no operating system"
+
+# Only dependency: libm, a pure-Rust math library (sqrt, exp, sin, cos...)
+# that works without an operating system, so it runs inside Ainos too.
+[dependencies]
+libm = "0.2.16"
+
+[profile.release]
+debug = false
