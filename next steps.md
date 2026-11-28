@@ -13,7 +13,7 @@
 ## Steps
 - [x] 1. Install QEMU and Rust
 - [x] 2. Hello world: Ainos prints text in QEMU (`os/run.sh`)
-- [ ] 3. Keyboard: type a line, Ainos echoes it back
+- [x] 3. Keyboard: type a line, Ainos echoes it back
 - [ ] 4. Load a file from disk
 - [ ] 5. Tiny LLM (~15M) generates text
 - [ ] 6. Chat with Qwen2.5-Coder-0.5B, then 1.5B
