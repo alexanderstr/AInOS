@@ -19,7 +19,7 @@
 - [x] 2. Hello world: Ainos prints text in QEMU (`os/run.sh`)
 - [x] 3. Keyboard: type a line, Ainos echoes it back
 - [x] 4a. LLM engine: Rust port of llama2.c (`llm/`), runs on the Mac (`cargo run --release --example run`) — ~110 tokens/s with stories15M
-- [ ] 4. Load a file from disk
+- [x] 4. Load a file from disk — shell with `ls`, `cat`, `load`; model loads byte-exact (checksums match the Mac)
 - [ ] 5. Tiny LLM (~15M) generates text
 - [ ] 6. Chat with Qwen2.5-Coder-0.5B, then 1.5B
 - [ ] 7. Make it fast (NEON SIMD)

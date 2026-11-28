@@ -1,0 +1,2 @@
+Hi! This file lives on the Ainos disk.
+It was read by the UEFI FAT driver.

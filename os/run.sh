@@ -9,10 +9,14 @@ cd "$(dirname "$0")"
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 cargo build --release
 
-# QEMU shows this folder to Ainos as a FAT disk. UEFI automatically boots
+# QEMU shows build/esp to Ainos as a FAT disk. UEFI automatically boots
 # the file at EFI/BOOT/BOOTAA64.EFI (the standard path on 64-bit ARM).
 mkdir -p build/esp/EFI/BOOT
 cp target/aarch64-unknown-uefi/release/ainos.efi build/esp/EFI/BOOT/BOOTAA64.EFI
+
+# Also put on the disk: everything in os/disk/, plus the model files.
+cp disk/* build/esp/
+cp ../models/*.bin build/esp/ 2>/dev/null || echo "Note: no model files in ../models (see next steps.md)"
 
 FIRMWARE="$(brew --prefix qemu)/share/qemu/edk2-aarch64-code.fd"
 

@@ -49,6 +49,19 @@ impl Console {
         self.flush(&mut buf, &mut len);
     }
 
+    /// Print formatted text, e.g. `console.print_fmt(format_args!("{} bytes", n))`.
+    /// Usually called through the `say!` macro in main.rs.
+    pub fn print_fmt(&self, args: core::fmt::Arguments) {
+        struct Writer<'a>(&'a Console);
+        impl core::fmt::Write for Writer<'_> {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                self.0.print(s);
+                Ok(())
+            }
+        }
+        let _ = core::fmt::write(&mut Writer(self), args);
+    }
+
     fn flush(&self, buf: &mut [u16; 128], len: &mut usize) {
         buf[*len] = 0;
         unsafe { ((*self.out).output_string)(self.out, buf.as_ptr()) };
