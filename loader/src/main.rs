@@ -40,8 +40,6 @@ use uefi::*;
 const KERNEL_FILE: &str = "kernel.aex";
 /// The serial port of QEMU's `virt` machine (later: read from the device tree).
 const UART_BASE: u64 = 0x0900_0000;
-/// How long the finished splash stays visible (so you can actually see it).
-const SPLASH_HOLD_MICROSECONDS: usize = 800_000;
 
 static SYSTEM_TABLE: AtomicPtr<SystemTable> = AtomicPtr::new(null_mut());
 
@@ -135,9 +133,6 @@ fn boot_kernel(image: Handle, boot: *mut BootServices, splash: &Splash, framebuf
 
     splash.progress(1.0);
     splash.status("Starting kernel");
-    if framebuffer.is_some() {
-        unsafe { ((*boot).stall)(SPLASH_HOLD_MICROSECONDS) };
-    }
 
     // ---- Point of no return: shut UEFI down. No more allocation after this. ----
     let memory = match exit_boot_services(image, boot) {

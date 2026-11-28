@@ -94,23 +94,34 @@ fn console() -> Option<&'static Console> {
     unsafe { (*CONSOLE.0.get()).as_ref() }
 }
 
-pub fn init(info: &BootInfo) {
+/// The screen from the BootInfo, if there is one.
+pub fn make_screen(info: &BootInfo) -> Option<Screen> {
     let fb = info.framebuffer;
-    let screen = (fb.format != PIXEL_NONE && fb.base != 0).then(|| {
-        let screen = unsafe {
-            Screen::new(fb.base as *mut u32, fb.width as usize, fb.height as usize, fb.stride as usize, fb.format == PIXEL_BGRX)
-        };
-        let sc = ScreenConsole {
-            cols: screen.width / (CELL_W * SCALE),
-            rows: screen.height / (CELL_H * SCALE),
-            screen,
-            col: Cell::new(0),
-            row: Cell::new(0),
-        };
-        sc.clear();
-        sc
-    });
-    unsafe { *CONSOLE.0.get() = Some(Console { uart: Uart::new(info.uart_base as usize), screen }) };
+    (fb.format != PIXEL_NONE && fb.base != 0).then(|| unsafe {
+        Screen::new(fb.base as *mut u32, fb.width as usize, fb.height as usize, fb.stride as usize, fb.format == PIXEL_BGRX)
+    })
+}
+
+/// Start the console on the serial port only. The screen is left alone, so
+/// the splash stays visible until `attach_screen`.
+pub fn init(info: &BootInfo) {
+    unsafe { *CONSOLE.0.get() = Some(Console { uart: Uart::new(info.uart_base as usize), screen: None }) };
+}
+
+/// From now on, also show the console on the screen (clears the splash).
+pub fn attach_screen(info: &BootInfo) {
+    let Some(screen) = make_screen(info) else { return };
+    let sc = ScreenConsole {
+        cols: screen.width / (CELL_W * SCALE),
+        rows: screen.height / (CELL_H * SCALE),
+        screen,
+        col: Cell::new(0),
+        row: Cell::new(0),
+    };
+    sc.clear();
+    if let Some(console) = unsafe { (*CONSOLE.0.get()).as_mut() } {
+        console.screen = Some(sc);
+    }
 }
 
 /// Screen size in characters, if there is a screen.

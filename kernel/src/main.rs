@@ -74,17 +74,66 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     }
     let heap_size = heap::init(info);
     timer::enable_event_stream();
-    console::init(info);
+    console::init(info); // serial only for now; the splash stays on screen
 
+    // Finish the boot splash: start the language model while it's visible.
+    let model = start_model(info);
+
+    console::attach_screen(info);
     say!("Ainos kernel {VERSION} - running on its own (UEFI has exited).");
     match console::screen_size() {
         Some((w, h, cols, rows)) => say!("Screen: {w}x{h} pixels, {cols}x{rows} characters."),
         None => say!("Screen: none (serial only)."),
     }
     say!("Memory: {} MB heap. Files: {} preloaded.", heap_size >> 20, info.files().len());
+    match &model {
+        Ok(m) => {
+            let c = m.transformer.config;
+            say!("Language model: ready ({MODEL_FILE}: {} layers, width {}, {} tokens).", c.n_layers, c.dim, c.vocab_size);
+        }
+        Err(e) => say!("Language model: not available ({e})."),
+    }
     say!("Type 'help' for commands. Type on the serial console (the terminal).\n");
 
-    shell(info)
+    shell(info, model)
+}
+
+/// How long the finished splash stays visible, so you can actually see it.
+const SPLASH_HOLD_SECONDS: f64 = 0.8;
+
+/// Turn the preloaded model files into a ready-to-run model, while the
+/// splash screen shows progress. (The loader filled the bar to 90%.)
+fn start_model(info: &BootInfo) -> Result<Model, &'static str> {
+    let splash = console::make_screen(info);
+    let show = |status: &str, progress: f32| {
+        if let Some(s) = &splash {
+            gfx::splash::status(s, status);
+            gfx::splash::progress(s, progress);
+        }
+    };
+
+    say!("Starting language model...");
+    show("Starting language model", 0.92);
+    let start = timer::ticks();
+
+    let model = (|| {
+        let model = info.file(MODEL_FILE).ok_or("model file not preloaded")?;
+        let tokenizer = info.file(TOKENIZER_FILE).ok_or("tokenizer file not preloaded")?;
+        let transformer = Transformer::from_bytes(model.data())?;
+        show("Starting language model", 0.97);
+        let tokenizer = Tokenizer::from_bytes(tokenizer.data(), transformer.config.vocab_size)?;
+        Ok(Model { transformer, tokenizer })
+    })();
+
+    say!("Language model started in {:.2}s.", timer::seconds_since(start));
+    show(if model.is_ok() { "Ready" } else { "Language model not available" }, 1.0);
+    if splash.is_some() {
+        let hold = timer::ticks();
+        while timer::seconds_since(hold) < SPLASH_HOLD_SECONDS {
+            timer::wait();
+        }
+    }
+    model
 }
 
 // ---------------------------------------------------------------------------
@@ -96,8 +145,7 @@ struct Model {
     tokenizer: Tokenizer,
 }
 
-fn shell(info: &BootInfo) -> ! {
-    let mut model: Option<Model> = None;
+fn shell(info: &BootInfo, mut model: Result<Model, &'static str>) -> ! {
     let mut line = [0u8; 256];
     loop {
         console::print("ainos> ");
@@ -113,7 +161,7 @@ fn shell(info: &BootInfo) -> ! {
             "cat" => cat(info, arg),
             "inspect" => inspect(info, arg),
             "mem" => mem(info),
-            "ai" => ai(info, &mut model, arg),
+            "ai" => ai(&mut model, arg),
             "crash" => crash(),
             _ => say!("Unknown command '{command}'. Type 'help'."),
         }
@@ -192,14 +240,11 @@ fn mem(info: &BootInfo) {
     say!("Heap: {:.1} MB used of {:.1} MB (starts at {start:#x})", used as f64 / 1_048_576.0, total as f64 / 1_048_576.0);
 }
 
-fn ai(info: &BootInfo, model: &mut Option<Model>, prompt: &str) {
-    if model.is_none() {
-        match load_model(info) {
-            Ok(m) => *model = Some(m),
-            Err(e) => return say!("ai: {e}"),
-        }
-    }
-    let Some(model) = model else { return };
+fn ai(model: &mut Result<Model, &'static str>, prompt: &str) {
+    let model = match model {
+        Ok(m) => m,
+        Err(e) => return say!("ai: language model not available ({e})"),
+    };
 
     let mut sampler = Sampler::new(1.0, 0.9, timer::ticks());
     let start = timer::ticks();
@@ -213,18 +258,6 @@ fn ai(info: &BootInfo, model: &mut Option<Model>, prompt: &str) {
     });
     let secs = timer::seconds_since(start);
     say!("\n\n({tokens} tokens in {secs:.1}s = {:.0} tokens/s)", tokens as f64 / secs);
-}
-
-fn load_model(info: &BootInfo) -> Result<Model, &'static str> {
-    say!("Loading the language model (first time only)...");
-    let start = timer::ticks();
-    let model = info.file(MODEL_FILE).ok_or("model file not preloaded")?;
-    let tokenizer = info.file(TOKENIZER_FILE).ok_or("tokenizer file not preloaded")?;
-    let transformer = Transformer::from_bytes(model.data())?;
-    let tokenizer = Tokenizer::from_bytes(tokenizer.data(), transformer.config.vocab_size)?;
-    let c = transformer.config;
-    say!("Model ready in {:.1}s: {} layers, width {}, {} known tokens.\n", timer::seconds_since(start), c.n_layers, c.dim, c.vocab_size);
-    Ok(Model { transformer, tokenizer })
 }
 
 fn crash() {

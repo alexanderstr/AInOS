@@ -7,6 +7,7 @@
 #![no_std]
 
 pub mod font;
+pub mod splash;
 
 use font::{CELL_H, CELL_W, GLYPH_H, GLYPH_W};
 
