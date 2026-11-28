@@ -31,10 +31,15 @@ impl Console {
     /// Print ASCII text. UEFI wants UTF-16 text ending in a 0, and "\r\n" for
     /// new lines, so we convert in small chunks.
     pub fn print(&self, text: &str) {
+        self.print_bytes(text.as_bytes());
+    }
+
+    /// Print raw bytes as text (each byte is shown as one character).
+    pub fn print_bytes(&self, text: &[u8]) {
         let mut buf = [0u16; 128];
         let mut len = 0;
 
-        for byte in text.bytes() {
+        for &byte in text {
             // Leave room for "\r\n" plus the terminating 0.
             if len >= buf.len() - 3 {
                 self.flush(&mut buf, &mut len);
