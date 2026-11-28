@@ -1,0 +1,3 @@
+# Always build Ainos for 64-bit ARM, as a UEFI program.
+[build]
+target = "aarch64-unknown-uefi"

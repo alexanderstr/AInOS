@@ -1,0 +1,13 @@
+[package]
+name = "ainos"
+version = "0.1.0"
+edition = "2024"
+
+# No dependencies yet: Ainos talks to the UEFI firmware directly.
+[dependencies]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
