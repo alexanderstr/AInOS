@@ -143,6 +143,8 @@ fn key_name(k: u8) -> String {
         key::PAGE_UP => "pageup",
         key::PAGE_DOWN => "pagedown",
         0x21..=0x7E => return String::from(k as char),
+        // Ctrl+letter (Ctrl-C stops the app and Tab switches typing, so those never arrive).
+        1..=26 => return format!("ctrl+{}", (b'a' + k - 1) as char),
         _ => "",
     })
 }

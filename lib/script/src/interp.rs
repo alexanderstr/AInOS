@@ -22,7 +22,7 @@ enum Flow {
 }
 
 /// Local variables of a running function.
-struct Frame {
+pub(crate) struct Frame {
     locals: BTreeMap<Name, Value>,
     /// Names declared `global` in this function.
     globals: Vec<Name>,
@@ -36,22 +36,22 @@ pub(crate) const BUILTINS: [&str; 45] = [
     "open", "OSError", "IOError", "FileNotFoundError", "FileExistsError", "IsADirectoryError", "NotADirectoryError", "PermissionError",
 ];
 
-const MAX_DEPTH: usize = 200;
+pub(crate) const MAX_DEPTH: usize = 200;
 
 pub struct Interp<'h> {
-    globals: BTreeMap<Name, Value>,
+    pub(crate) globals: BTreeMap<Name, Value>,
     pub(crate) host: &'h mut dyn Host,
     modules: Vec<Rc<str>>,
     steps: u64,
     max_steps: u64,
-    depth: usize,
+    pub(crate) depth: usize,
     pub(crate) line: u32,
     /// Random generator state (0 = not started yet; see library.rs).
     pub(crate) rng: u64,
     /// Files opened by the program (written to disk when closed, or at the end).
     pub(crate) open_files: Vec<Rc<RefCell<crate::value::FileState>>>,
     /// The exception being handled (for a bare `raise`).
-    handling: Option<(Rc<str>, Rc<str>)>,
+    pub(crate) handling: Option<(Rc<str>, Rc<str>)>,
     /// The name "os" (for `import os.path`).
     os_name: Name,
 }
@@ -99,7 +99,7 @@ impl<'h> Interp<'h> {
         Error { kind: ErrorKind::Runtime(Rc::from(kind)), line: self.line, message: msg.to_string() }
     }
 
-    fn step(&mut self) -> R<()> {
+    pub(crate) fn step(&mut self) -> R<()> {
         self.steps += 1;
         if self.steps > self.max_steps {
             return Err(self.err("RuntimeError", "program ran too long (step limit reached)"));
@@ -223,7 +223,7 @@ impl<'h> Interp<'h> {
                     let Some(h) = handlers.iter().find(|h| catches(&h.kinds, kind)) else { return Err(e) };
                     let msg: Rc<str> = Rc::from(e.message.as_str());
                     if let Some(name) = &h.name {
-                        self.set(name, Value::Exception(kind.clone(), msg.clone()), frame);
+                        self.set(name, Value::Exception(Rc::new((kind.clone(), msg.clone()))), frame);
                     }
                     let previous = self.handling.replace((kind.clone(), msg));
                     let result = self.block(&h.body, frame);
@@ -283,7 +283,7 @@ impl<'h> Interp<'h> {
                 let (kind, msg) = match e {
                     None => self.handling.clone().ok_or_else(|| self.err("RuntimeError", "no exception to re-raise"))?,
                     Some(e) => match self.eval(e, frame)? {
-                        Value::Exception(k, m) => (k, m),
+                        Value::Exception(e) => (e.0.clone(), e.1.clone()),
                         Value::Builtin(name) if is_exception(name) => (Rc::from(name), Rc::from("")),
                         other => return Err(self.err("TypeError", &format!("can't raise a {}", other.type_name()))),
                     },
@@ -335,7 +335,7 @@ impl<'h> Interp<'h> {
         }
     }
 
-    fn lookup(&self, name: &Name, frame: &Option<Frame>) -> R<Value> {
+    pub(crate) fn lookup(&self, name: &Name, frame: &Option<Frame>) -> R<Value> {
         if let Some(f) = frame {
             if let Some(v) = f.locals.get(name) {
                 return Ok(v.clone());
@@ -551,6 +551,7 @@ impl<'h> Interp<'h> {
     pub fn call(&mut self, f: &Value, args: Vec<Value>, kwargs: Vec<(Name, Value)>) -> R<Value> {
         match f {
             Value::Func(func) => self.call_function(func, args, kwargs),
+            Value::Code(code) => self.call_code(code, args, kwargs),
             Value::Builtin(name) => self.builtin(name, args, kwargs),
             other => Err(self.err("TypeError", &format!("'{}' is not callable", other.type_name()))),
         }
@@ -828,13 +829,13 @@ impl<'h> Interp<'h> {
             "all" => Value::Bool(self.iterate(&arg(0)?)?.iter().all(|v| v.truthy())),
             exc if is_exception(exc) => {
                 let msg = args.first().map(|v| v.display()).unwrap_or_default();
-                Value::Exception(Rc::from(exc), Rc::from(msg.as_str()))
+                Value::Exception(Rc::new((Rc::from(exc), Rc::from(msg.as_str()))))
             }
             other => return Err(self.err("NameError", &format!("unknown function '{other}'"))),
         })
     }
 
-    fn method(&mut self, obj: &Value, name: &str, args: Vec<Value>, kwargs: Vec<(Name, Value)>) -> R<Value> {
+    pub(crate) fn method(&mut self, obj: &Value, name: &str, args: Vec<Value>, kwargs: Vec<(Name, Value)>) -> R<Value> {
         let kw = |key: &str| kwargs.iter().find(|(k, _)| &**k == key).map(|(_, v)| v.clone());
         let arg = |i: usize| -> R<Value> {
             args.get(i).cloned().ok_or_else(|| self.err("TypeError", &format!("{name}() is missing an argument")))
@@ -1084,7 +1085,7 @@ impl<'h> Interp<'h> {
     // Operators
     // -----------------------------------------------------------------------
 
-    fn binary(&self, a: &Value, op: BinOp, b: &Value) -> R<Value> {
+    pub(crate) fn binary(&self, a: &Value, op: BinOp, b: &Value) -> R<Value> {
         use Value::*;
         // Bools count as 0/1 in arithmetic.
         let a = &match a {
@@ -1182,7 +1183,7 @@ impl<'h> Interp<'h> {
         })
     }
 
-    fn compare_op(&self, a: &Value, op: CmpOp, b: &Value) -> R<bool> {
+    pub(crate) fn compare_op(&self, a: &Value, op: CmpOp, b: &Value) -> R<bool> {
         let ord = || compare(a, b).ok_or_else(|| self.err("TypeError", &format!("can't compare '{}' with '{}'", a.type_name(), b.type_name())));
         Ok(match op {
             CmpOp::Eq => equal(a, b),
@@ -1220,7 +1221,7 @@ impl<'h> Interp<'h> {
     // Helpers
     // -----------------------------------------------------------------------
 
-    fn int_arg(&self, v: &Value, func: &str) -> R<i64> {
+    pub(crate) fn int_arg(&self, v: &Value, func: &str) -> R<i64> {
         match v {
             Value::Int(i) => Ok(*i),
             Value::Bool(b) => Ok(*b as i64),
@@ -1228,7 +1229,7 @@ impl<'h> Interp<'h> {
         }
     }
 
-    fn list_index(&self, i: &Value, len: usize) -> R<usize> {
+    pub(crate) fn list_index(&self, i: &Value, len: usize) -> R<usize> {
         let i = self.int_arg(i, "index")?;
         let at = if i < 0 { len as i64 + i } else { i };
         if at < 0 || at >= len as i64 {
@@ -1237,7 +1238,7 @@ impl<'h> Interp<'h> {
         Ok(at as usize)
     }
 
-    fn index(&self, obj: &Value, i: &Value) -> R<Value> {
+    pub(crate) fn index(&self, obj: &Value, i: &Value) -> R<Value> {
         match obj {
             Value::List(l) => {
                 let l = l.borrow();
@@ -1256,7 +1257,7 @@ impl<'h> Interp<'h> {
         }
     }
 
-    fn slice(&self, obj: &Value, start: Option<Value>, end: Option<Value>) -> R<Value> {
+    pub(crate) fn slice(&self, obj: &Value, start: Option<Value>, end: Option<Value>) -> R<Value> {
         let bounds = |len: usize| -> R<(usize, usize)> {
             let fix = |v: Option<Value>, default: i64| -> R<usize> {
                 let i = match v {
@@ -1325,7 +1326,7 @@ impl<'h> Interp<'h> {
     }
 
     /// Format a value for an f-string field: `{x:.2f}`, `{name:>10}`, `{n:5d}`.
-    fn format_value(&self, v: &Value, spec: &str) -> R<String> {
+    pub(crate) fn format_value(&self, v: &Value, spec: &str) -> R<String> {
         if spec.is_empty() {
             return Ok(v.display());
         }
@@ -1465,7 +1466,7 @@ fn op_symbol(op: BinOp) -> &'static str {
     }
 }
 
-fn is_exception(name: &str) -> bool {
+pub(crate) fn is_exception(name: &str) -> bool {
     matches!(
         name,
         "Exception" | "ValueError" | "TypeError" | "ZeroDivisionError" | "IndexError" | "KeyError" | "RuntimeError" | "NameError" | "KeyboardInterrupt"
@@ -1474,7 +1475,7 @@ fn is_exception(name: &str) -> bool {
 }
 
 /// Does an `except` clause listing `kinds` catch an exception of `kind`?
-fn catches(kinds: &[Name], kind: &str) -> bool {
+pub(crate) fn catches(kinds: &[Name], kind: &str) -> bool {
     if kinds.is_empty() {
         return kind != "KeyboardInterrupt";
     }

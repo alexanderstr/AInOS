@@ -36,12 +36,40 @@ fn output(src: &str, inputs: &[&'static str]) -> String {
 }
 
 /// Like `output`, with capabilities (e.g. ["files"]).
+/// Runs the program three ways — the tree-walking interpreter, bytecode,
+/// and bytecode saved to bytes and loaded back — and checks they agree.
 fn output_with(src: &str, inputs: &[&'static str], caps: &[&str]) -> String {
-    let mut host = TestHost { out: String::new(), inputs: inputs.to_vec(), fs: crate::memfs::MemoryFs::new() };
-    if let Err(e) = run(src, &mut host, caps) {
-        host.out.push_str(&std::format!("<error: {e}>"));
+    let run_one = |how: u8| {
+        let mut host = TestHost { out: String::new(), inputs: inputs.to_vec(), fs: crate::memfs::MemoryFs::new() };
+        let result = match how {
+            0 => crate::run_tree(src, &mut host, caps),
+            1 => run(src, &mut host, caps),
+            _ => {
+                let saved = crate::compile(src).ok().flatten();
+                match crate::prepare(src, saved.as_deref()) {
+                    Ok((p, fresh)) => {
+                        assert!(fresh.is_none() || saved.is_none(), "saved bytecode was not reused");
+                        crate::run_prepared(&p, &mut host, caps)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        };
+        if let Err(e) = result {
+            host.out.push_str(&std::format!("<error: {e}>"));
+        }
+        host.out
+    };
+    // Every valid test program must really compile (not fall back to the tree).
+    if crate::check(src).is_ok() || crate::parser::parse(src).is_ok() {
+        assert!(matches!(crate::compile(src), Ok(Some(_))), "did not compile to bytecode:\n{src}");
     }
-    host.out
+    let tree = run_one(0);
+    let bytecode = run_one(1);
+    let loaded = run_one(2);
+    assert_eq!(tree, bytecode, "tree vs bytecode differ for:\n{src}");
+    assert_eq!(tree, loaded, "tree vs saved bytecode differ for:\n{src}");
+    tree
 }
 
 #[test]
@@ -385,4 +413,115 @@ fn import_screen_is_allowed_with_the_capability() {
     let src = "import screen\nprint(type(screen))\n";
     assert!(output_with(src, &[], &["screen"]).contains("module"), "{}", output_with(src, &[], &["screen"]));
     assert!(output(src, &[]).contains("ImportError"));
+}
+
+#[test]
+fn bytecode_matches_tree_on_tricky_code() {
+    // output_with runs each program as tree, bytecode and saved bytecode, and compares.
+    let programs = [
+        // loops with break/continue inside try and except
+        "out = []\nfor i in range(10):\n    try:\n        if i == 2:\n            continue\n        if i == 6:\n            break\n        out.append(10 // (i - 4))\n    except ZeroDivisionError as e:\n        out.append('zero')\n        continue\nprint(out)\n",
+        // return from inside a loop inside try, finally-like handling
+        "def find(xs, t):\n    for i, x in enumerate(xs):\n        try:\n            if x == t:\n                return i\n        except Exception:\n            pass\n    return -1\nprint(find([5, 6, 7], 7), find([1], 9))\n",
+        // nested try, re-raise, error through calls
+        "def f(n):\n    if n == 0:\n        raise ValueError('bottom')\n    return f(n - 1)\ntry:\n    try:\n        f(3)\n    except ValueError as e:\n        print('inner', e)\n        raise\nexcept Exception as e:\n    print('outer', e)\n",
+        // globals, defaults, keyword arguments, lambdas, sort keys
+        "count = 0\ndef bump(by=1, times=2):\n    global count\n    for _ in range(times):\n        count += by\n    return count\nprint(bump(), bump(times=3), bump(5, 1))\nwords = ['pear', 'fig', 'banana']\nprint(sorted(words, key=lambda w: len(w)))\n",
+        // comprehensions, unpacking, chained comparisons, index +=, f-strings
+        "grid = [[0] * 3 for _ in range(3)]\nfor r, c in [(0, 1), (2, 2), (0, 1)]:\n    grid[r][c] += 1\nprint(grid)\nprint([x * x for x in range(10) if 2 < x <= 6])\na, b = 3, 4\nprint(f'{a} + {b} = {a + b:5.1f}', 1 < a < b < 5, a < 1 < b)\n",
+        // while with else-less break, and/or values, nested functions
+        "def outer(x):\n    def inner(y):\n        return y * 2\n    return inner(x) + 1\nn = 0\nwhile True:\n    n += 1\n    if n > 3 and outer(n) > 8:\n        break\nprint(n, 0 or 'empty', 5 and 7, not n)\n",
+        // a local that reads the program-level one first (like the interpreter)
+        "x = 10\ndef g():\n    y = x + 1\n    return y\nprint(g())\n",
+        // errors: line numbers and messages must match
+        "def h(d):\n    return d['missing']\nprint(h({'a': 1}))\n",
+        "print([1, 2][5])\n",
+        "x = undefined_name + 1\n",
+        // dicts and methods, string methods, slices
+        "d = {'b': 2, 'a': 1}\nd['c'] = 3\nprint(sorted(d.keys()), d.get('z', 0), 'Hello'[1:4], 'a,b'.split(','))\n",
+        // recursion depth and step counting stay the same kind of error
+        "def r(n):\n    return r(n + 1)\nr(0)\n",
+        // break outside a loop inside a function returns None
+        "def q():\n    x = 1\n    return x\nprint(q())\n",
+    ];
+    for p in programs {
+        output(p, &[]);
+    }
+    // with + files, break inside with
+    let files = "for i in range(3):\n    with open('/home/n.txt', 'a') as f:\n        f.write(str(i))\n        if i == 1:\n            break\nwith open('/home/n.txt') as f:\n    print(f.read())\n";
+    output_with(files, &[], &["files"]);
+    // input loop
+    output("while True:\n    s = input('> ')\n    if s == 'q':\n        break\n    print(s.upper())\n", &["hi", "there", "q"]);
+}
+
+/// Speed comparison (run with: cargo test --release bench -- --ignored --nocapture).
+#[test]
+#[ignore]
+fn bench_tree_vs_bytecode() {
+    let src = "def work(n):\n    total = 0\n    i = 0\n    while i < n:\n        if i % 3 == 0:\n            total += i * 2\n        else:\n            total -= 1\n        i += 1\n    return total\nfor k in range(5):\n    r = work(200000)\nprint(r)\n";
+    for (name, how) in [("tree", 0), ("bytecode", 1)] {
+        let mut host = TestHost { out: String::new(), inputs: Vec::new(), fs: crate::memfs::MemoryFs::new() };
+        let t = std::time::Instant::now();
+        let r = if how == 0 { crate::run_tree(src, &mut host, &[]) } else { run(src, &mut host, &[]) };
+        std::println!("{name:9} {:6.0} ms  {:?} {}", t.elapsed().as_secs_f64() * 1000.0, r.is_ok(), host.out.trim());
+    }
+}
+
+/// Smallest stack (KB) that survives 200 nested calls (run with --release --ignored --nocapture).
+#[test]
+#[ignore]
+fn stack_needed_for_deep_recursion() {
+    for how in [0u8, 1u8] {
+        let mut need = 0;
+        for kb in [128usize, 256, 384, 512, 768, 1024, 1536, 2048, 4096] {
+            let ok = std::thread::Builder::new()
+                .stack_size(kb * 1024)
+                .spawn(move || {
+                    let src = "def r(n):\n    return r(n + 1)\nr(0)\n";
+                    let mut host = TestHost { out: String::new(), inputs: Vec::new(), fs: crate::memfs::MemoryFs::new() };
+                    let res = if how == 0 { crate::run_tree(src, &mut host, &[]) } else { run(src, &mut host, &[]) };
+                    res.is_err()
+                })
+                .unwrap()
+                .join()
+                .is_ok();
+            if ok {
+                need = kb;
+                break;
+            }
+        }
+        std::println!("{}: fits in {need} KB", if how == 0 { "tree" } else { "bytecode" });
+    }
+}
+
+#[test]
+fn whole_number_fast_path_matches() {
+    // Same results and errors as the shared arithmetic, including edge cases.
+    output("for a in [7, -7, 0, 9223372036854775807]:\n    for b in [3, -3, 1]:\n        print(a + 0, a % b, a // b, a * 1, a - 0, a < b, a == b)\nprint(-9223372036854775807 - 1)\n", &[]);
+    output("x = 9223372036854775807\nprint(x + 1)\n", &[]);
+    output("print(5 // 0)\n", &[]);
+    output("print(5 % 0)\n", &[]);
+    output("print(7 / 2, 2 ** 10, True + 1, 1 < 2.5)\n", &[]);
+}
+
+#[test]
+#[ignore]
+fn sizes() {
+    std::println!("Value {} bytes, Op {} bytes, Error {} bytes", core::mem::size_of::<crate::Value>(), core::mem::size_of::<crate::bytecode::Op>(), core::mem::size_of::<crate::Error>());
+}
+
+#[test]
+fn saved_bytecode_is_checked_against_the_source() {
+    let src = "print(1 + 2)\n";
+    let code = crate::compile(src).unwrap().unwrap();
+    // Same source: reused (nothing new to save).
+    assert!(crate::prepare(src, Some(&code)).unwrap().1.is_none());
+    // Source changed: recompiled (new bytecode to save).
+    assert!(crate::prepare("print(3)\n", Some(&code)).unwrap().1.is_some());
+    // Damaged bytes: rejected and recompiled, never run.
+    let mut bad = code.clone();
+    let last = bad.len() - 3;
+    bad[last] ^= 0xFF;
+    assert!(crate::prepare(src, Some(&bad)).unwrap().1.is_some());
+    assert!(crate::prepare(src, Some(&code[..code.len() / 2])).unwrap().1.is_some());
 }

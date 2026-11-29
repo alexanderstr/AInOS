@@ -83,7 +83,7 @@ offset 64     Sections, in the order written. Text sections first (each 16-byte
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | kind (see below) |
-| 4 | 4 | arch: 0 any, 1 aarch64, 2 x86_64 |
+| 4 | 4 | arch: 0 any, 1 aarch64, 2 x86_64, 16 seed-bytecode |
 | 8 | 8 | offset in file |
 | 16 | 8 | size in bytes |
 | 24 | 8 | reserved |
@@ -99,7 +99,7 @@ offset 64     Sections, in the order written. Text sections first (each 16-byte
 | 5 | HOOKS | TOML | *(planned)* |
 | 6 | TESTS | source code | *(planned)* |
 | 7 | SOURCE | source code (may be compressed) | *(planned)* |
-| 8 | CODE | memory image, one per `arch` | implemented |
+| 8 | CODE | memory image, one per `arch`; for programs: SeedOS bytecode (arch 16), a cache of SOURCE | implemented |
 | 9 | DATA | binary | *(planned)* |
 | 10 | RELOC | relocations, for loading at any address | *(planned)* |
 | 11 | HASH | SHA-256 of the file | *(planned)* |
@@ -245,3 +245,24 @@ to that library's function table. Calls are then ordinary function calls.
 | 0.4 | TESTS run on install/update; parent links + rollback |
 | 0.5 | HOOKS with the brain (needs an instruction-following model, e.g. Qwen2.5-Coder) |
 | later | SOURCE + SeedOS IL; programs created inside SeedOS by its own LLM |
+
+## Bytecode in programs (CODE, arch 16 `seed-bytecode`)
+
+AI-written programs keep their Python in SOURCE — that's the program the AI
+reads and changes. CODE (arch 16) holds the same program compiled to SeedOS
+bytecode (`lib/script/src/bytecode.rs`, run by `vm.rs`), so it isn't
+re-read for every step and function variables are numbered slots.
+
+```
+"SBC\0"  format version (u8)  source fingerprint (FNV-1a 64 of SOURCE)  code
+code = name, params, slot names, is_function, defaults[], children[], ops[]
+```
+
+- When a program starts, SeedOS uses CODE only if its format version is
+  current and its fingerprint matches SOURCE. Otherwise it compiles SOURCE
+  again and writes the fresh CODE back into the file.
+- Loading checks every jump target, slot number and function number, so a
+  damaged CODE section is rejected (and rebuilt), never run.
+- Code the compiler doesn't handle yet runs on the tree-walking
+  interpreter; every interpreter test runs both ways and must match.
+- Code is padded to 16 bytes, not 4096 (it isn't mapped into memory).

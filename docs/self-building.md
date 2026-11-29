@@ -44,9 +44,11 @@ AI-built programs are AEX files with text sections only:
 | INTENT | your request |
 | HISTORY | prompts that produced this version |
 | SOURCE | the program (SeedOS Python) |
+| CODE (seed-bytecode) | SOURCE compiled to bytecode: a cache, rebuilt when SOURCE changes |
 
-No machine code: the interpreter runs SOURCE. (A bytecode cache in CODE is
-designed — see aex-format.md — but not needed yet.)
+No machine code: SOURCE is the program. When it runs, SeedOS uses the saved
+bytecode if it matches SOURCE, otherwise compiles it again and saves it (see
+aex-format.md).
 
 ## SeedOS Python (lib/script)
 

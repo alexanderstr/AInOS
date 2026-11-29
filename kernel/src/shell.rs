@@ -38,6 +38,7 @@ pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
             },
             "ai" => ai::answer(&mut brain, arg),
             "running" | "ps" => list_running(),
+            "bootlog" => console::print(&desktop::boot_messages()),
             // "close calculator", "switch to ping pong" — for apps that are running.
             "close" | "stop" | "kill" | "quit" | "exit" if desktop::find_running(arg).is_some() => close_app(arg),
             "close" | "stop" | "kill" => say!("No running app called '{arg}'. See: running"),
@@ -76,7 +77,7 @@ fn help() {
     say!("  https <host>[/path]  fetch a web page over an encrypted, certificate-checked connection");
     say!("  clear             clear the screen             crash          test the crash handler");
     say!("  running           apps that are running        close <app>    stop an app and close its tab");
-    say!("  switch to <app>   show a running app");
+    say!("  switch to <app>   show a running app           bootlog        the messages from startup");
     say!("Apps run in tabs below the chat: click a tab (or F1..F9) to switch, its x to close.");
     say!("Tab moves typing between the chat and the app. In an app: quit or Ctrl-C ends it.");
 }

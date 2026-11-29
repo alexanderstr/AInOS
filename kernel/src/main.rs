@@ -155,7 +155,13 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         console::set_output(desktop::Target::Chat);
         desktop::note(desktop::Target::Chat, "Welcome to SeedOS.");
         say!(" Type what you want below - e.g. make me a calculator - or 'help'.");
-        say!("Boot details are on the Home tab (F1). Programs open in the panel below.\n");
+        // The Home tab's program (the file manager), if it's installed.
+        if storage::with(|d| Ok(d.exists(&apps::path_of(apps::HOME_APP)))).unwrap_or(false) {
+            say!("Files is on the Home tab (F1): click it or press Tab to browse. Boot details: bootlog\n");
+            apps::start(apps::HOME_APP, None, true);
+        } else {
+            say!("Boot details are on the Home tab (F1). Programs open in the panel below.\n");
+        }
     } else {
         say!("Type what you want, or 'help'. (Type in the terminal: the serial console.)\n");
     }

@@ -90,12 +90,15 @@ pub mod arch {
     pub const ANY: u32 = 0;
     pub const AARCH64: u32 = 1;
     pub const X86_64: u32 = 2;
+    /// SeedOS bytecode: compiled from SOURCE, runs on any CPU (script crate).
+    pub const SEED_BYTECODE: u32 = 16;
 
     pub fn name(arch: u32) -> &'static str {
         match arch {
             ANY => "any",
             AARCH64 => "aarch64",
             X86_64 => "x86_64",
+            SEED_BYTECODE => "seed-bytecode",
             _ => "unknown",
         }
     }
@@ -227,7 +230,8 @@ impl Builder {
         let mut table = Vec::new();
 
         for (kind, arch, bytes) in &self.sections {
-            let align = if *kind == section::CODE { 4096 } else { 16 };
+            // Machine code is page-aligned (it's mapped as-is); bytecode needn't be.
+            let align = if *kind == section::CODE && *arch != arch::SEED_BYTECODE { 4096 } else { 16 };
             out.resize(out.len().next_multiple_of(align), 0);
             let offset = out.len() as u64;
             out.extend_from_slice(bytes);

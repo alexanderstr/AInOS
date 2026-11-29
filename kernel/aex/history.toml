@@ -73,3 +73,12 @@ prompts = [
   "implement step 5 and then we test",
 ]
 summary = "Graphic apps: the screen module (width, height, clear, rect, line, text, key, click) with requires = [\"screen\"]; each graphic app draws into its own picture, shown whenever it pauses; keys and clicks are queued per app. The builder teaches the model the API; `import screen` is accepted."
+
+[[history]]
+version = "0.9.0"
+parent  = "0.8.0"
+prompts = [
+  "What if we implement bytecode right now? It's saved in the AX file and executed, and if hash changed from source code, then we recompile it.",
+  "write program in aex format, that will by default in in f1 - home, it is just a one panel norton comannder ... make edit program as a separate program that opens in a separate window",
+]
+summary = "Programs run as bytecode: compiled once, saved in the AEX CODE section (arch seed-bytecode) with a fingerprint of SOURCE, recompiled and saved again when SOURCE changes. Programs can start programs (apps.start(name, arg), apps.arg()); the Home tab runs /apps/files.aex if installed; Ctrl+letter keys for programs; bootlog command."

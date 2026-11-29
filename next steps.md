@@ -73,3 +73,10 @@ controls the OS (the existing router); apps run in the panel below.
 - [x] 4. Several apps at once (`kernel/src/tasks.rs`): one 2 MB stack per app; input(), sleep() and a 20 ms time slice switch back to the shell; chat usable while apps run; tab per app with x to close, F1..F9; `running`, `close <app>`, `switch to <app>`
 - [x] 5. Graphic apps (`kernel/src/appscreen.rs`): `screen` module — width, height, clear, rect, line, text, key(seconds), click(seconds); `requires = ["screen"]` (added by the builder); picture shown whenever the app pauses. Qwen 3B wrote a working arrow-key game on the first try
 - [ ] 6. The shell's layout and behavior as an AEX program (`/system/shell.aex`), Rust shell as safe mode, automatic rollback, recovery key
+
+## Phase 6 — Faster programs, programs that work together
+- [x] Bytecode (`lib/script/src/bytecode.rs` + `vm.rs`): compiled once, saved in the AEX CODE section with a source fingerprint, recompiled when SOURCE changes; tree interpreter as fallback; all tests run both ways. ~20–30% faster so far (whole-number fast paths, 24-byte values)
+- [x] Programs start programs: `apps.start(name, arg)`, `apps.arg()` (needs "apps" in requires)
+- [x] Home tab runs `/apps/files.aex` (file manager); `edit` opens files in its own tab
+- [ ] Faster still: cache program-level variables in slots, fewer stack copies, superinstructions
+- [ ] Milestone 4: choose the Home program and other start-up settings in /system/settings

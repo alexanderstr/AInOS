@@ -192,6 +192,9 @@ pub fn needs(source: &str) -> Vec<&'static str> {
     if source.contains("screen.") {
         caps.push(script::SCREEN);
     }
+    if source.contains("apps.") {
+        caps.push(script::APPS);
+    }
     caps
 }
 
@@ -387,6 +390,13 @@ fn trial_run(code: &str) -> Result<(), script::Error> {
             None // "no more input": the program stops here
         }
         fn call(&mut self, module: &str, function: &str, args: &[script::Value]) -> Result<script::Value, String> {
+            if module == script::APPS {
+                // A pretend launcher: no argument, starting does nothing.
+                return Ok(match function {
+                    "arg" => script::Value::str(""),
+                    _ => script::Value::Bool(false),
+                });
+            }
             if module == script::SCREEN {
                 // A pretend screen: drawing does nothing, nobody presses keys.
                 return Ok(match function {
@@ -404,7 +414,7 @@ fn trial_run(code: &str) -> Result<(), script::Error> {
     for d in ["/home", "/apps", "/system"] {
         disk.dirs.insert(String::from(d));
     }
-    match script::run_with_limit(code, &mut Trial(disk), &[script::FILES, script::SCREEN], 2_000_000) {
+    match script::run_with_limit(code, &mut Trial(disk), &[script::FILES, script::SCREEN, script::APPS], 2_000_000) {
         Ok(()) => Ok(()),
         Err(e) if e.kind == script::ErrorKind::Stopped => Ok(()), // reached input(): fine
         Err(e) if e.message.contains("step limit") => Ok(()),     // still busy: fine
@@ -505,7 +515,8 @@ pub struct ProgramSpec<'a> {
     pub requires: &'a [&'a str],
 }
 
-/// Package a program: MANIFEST + INTENT + HISTORY + SOURCE (no machine code).
+/// Package a program: MANIFEST + INTENT + HISTORY + SOURCE, plus CODE:
+/// the source compiled to SeedOS bytecode (a cache — SOURCE stays the program).
 pub fn build_aex(p: &ProgramSpec) -> Vec<u8> {
     let requires: Vec<String> = p.requires.iter().map(|r| format!("\"{r}\"")).collect();
     let manifest = format!(
@@ -522,7 +533,25 @@ pub fn build_aex(p: &ProgramSpec) -> Vec<u8> {
     b.add(aex::section::INTENT, aex::arch::ANY, p.intent.as_bytes().to_vec());
     b.add(aex::section::HISTORY, aex::arch::ANY, p.history.as_bytes().to_vec());
     b.add(aex::section::SOURCE, aex::arch::ANY, p.source.as_bytes().to_vec());
+    if let Ok(Some(code)) = script::compile(p.source) {
+        b.add(aex::section::CODE, aex::arch::SEED_BYTECODE, code);
+    }
     b.build()
+}
+
+/// The same program file with new bytecode in its CODE section (everything
+/// else kept exactly). Used when the saved bytecode was out of date.
+pub fn with_bytecode(old: &[u8], code: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    let a = aex::Aex::parse(old)?;
+    let h = a.header;
+    let mut b = aex::Builder::new(h.kind, h.load_address, h.entry, h.memory_size);
+    for s in a.sections() {
+        if !(s.kind == aex::section::CODE && s.arch == aex::arch::SEED_BYTECODE) {
+            b.add(s.kind, s.arch, a.bytes(&s).to_vec());
+        }
+    }
+    b.add(aex::section::CODE, aex::arch::SEED_BYTECODE, code);
+    Ok(b.build())
 }
 
 /// A brand-new program, version 1.0.0.

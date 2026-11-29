@@ -280,6 +280,8 @@ struct AppTab {
     /// Keys and clicks for a graphic app, until it asks for them.
     keys: VecDeque<u8>,
     clicks: VecDeque<(usize, usize)>,
+    /// The Home tab's program (started at boot): shown as "F1 Home".
+    home: bool,
 }
 
 /// A graphic app's picture: `w` × `h` pixels, colors as 0xRRGGBB.
@@ -324,6 +326,8 @@ pub struct Desktop {
     app_frame: Rect,
     home: TextPanel,
     apps: Vec<AppTab>,
+    /// The program running on the Home tab, if any.
+    home_app: Option<TaskId>,
     view: View,
     focus: Focus,
     output: Target,
@@ -378,6 +382,7 @@ pub unsafe fn start(front: *mut u32, width: usize, height: usize, stride: usize,
         app_frame,
         home: TextPanel::new(app_frame.inset(PAD)),
         apps: Vec::new(),
+        home_app: None,
         view: View::Home,
         focus: Focus::Chat,
         output: Target::Home,
@@ -424,9 +429,13 @@ pub fn clear() {
     d.canvas.flush();
 }
 
-/// A program was started as task `id`: it gets a tab, the panel and the focus.
-pub fn app_started(id: TaskId, name: &str) {
+/// A program was started as task `id`: it gets a tab (or the Home tab),
+/// the panel and the focus.
+pub fn app_started(id: TaskId, name: &str, home: bool) {
     let Some(d) = desktop() else { return };
+    if home {
+        d.home_app = Some(id);
+    }
     d.apps.push(AppTab {
         id,
         name: String::from(name),
@@ -438,9 +447,11 @@ pub fn app_started(id: TaskId, name: &str) {
         image_changed: false,
         keys: VecDeque::new(),
         clicks: VecDeque::new(),
+        home,
     });
     d.view = View::App(id);
-    d.focus = Focus::App;
+    // The Home program shows at boot, but typing stays in the chat.
+    d.focus = if home { Focus::Chat } else { Focus::App };
     d.redraw_all();
 }
 
@@ -468,6 +479,20 @@ pub fn app_finished(id: TaskId, message: &str) {
     let line = if crashed { alloc::format!("[{name}] {}\n", message.trim()) } else { alloc::format!("[{name} ended]\n") };
     d.write(Target::Chat, line.as_bytes());
     d.set_color(Target::Chat, C_TEXT);
+    if d.home_app == Some(id) {
+        // The Home program ended: Home shows the boot messages again.
+        d.home_app = None;
+        d.apps.retain(|a| a.id != id);
+        if d.view == View::App(id) {
+            d.view = View::Home;
+            d.focus = Focus::Chat;
+        }
+        d.set_color(Target::Chat, C_DIM);
+        d.write(Target::Chat, alloc::format!("(Type {name} to open it again.)\n").as_bytes());
+        d.set_color(Target::Chat, C_TEXT);
+        d.redraw_all();
+        return;
+    }
     d.draw_tabs();
     d.draw_focus();
     d.canvas.flush();
@@ -484,6 +509,18 @@ pub fn find_running(text: &str) -> Option<TaskId> {
         .find(|a| norm(&a.name) == text)
         .or_else(|| running().filter(|a| !a.name.is_empty() && text.contains(&norm(&a.name))).max_by_key(|a| a.name.len()))
         .map(|a| a.id)
+}
+
+/// The boot messages (kept even when a program runs on the Home tab).
+pub fn boot_messages() -> String {
+    desktop().map_or(String::new(), |d| {
+        let mut out = String::new();
+        for line in &d.home.lines {
+            out.extend(line.iter().map(|(c, _)| *c as char));
+            out.push('\n');
+        }
+        out
+    })
 }
 
 /// The name of an app's tab.
@@ -564,6 +601,9 @@ pub fn close_app(id: TaskId) {
     let Some(d) = desktop() else { return };
     let Some(pos) = d.apps.iter().position(|a| a.id == id) else { return };
     d.apps.remove(pos);
+    if d.home_app == Some(id) {
+        d.home_app = None;
+    }
     if d.view == View::App(id) {
         // Show the neighbouring tab, or Home.
         let next = d.apps.get(pos).or_else(|| d.apps.last()).map(|a| a.id);
@@ -814,6 +854,8 @@ impl Desktop {
             View::App(id) => match self.apps.iter().find(|a| a.id == id) {
                 Some(AppTab { image: Some(img), .. }) => self.canvas.blit_rgb(self.app_frame.inset(1), &img.px, img.w),
                 Some(app) => {
+                    // Clear the whole area first (a picture may have covered more than the text).
+                    self.canvas.fill(self.app_frame.inset(1), PANEL);
                     app.panel.redraw(&mut self.canvas);
                     if app.waiting {
                         app.panel.cursor(&mut self.canvas, true);
@@ -870,8 +912,9 @@ impl Desktop {
         let mut x = r.x + 4 + 8 * CHAR_W;
         self.tab_hits.clear();
         // (label, view, closable)
-        let mut tabs: Vec<(String, View, Option<TaskId>)> = alloc::vec![(String::from("F1 Home"), View::Home, None)];
-        for (i, app) in self.apps.iter().enumerate() {
+        let home_view = self.home_app.map_or(View::Home, View::App);
+        let mut tabs: Vec<(String, View, Option<TaskId>)> = alloc::vec![(String::from("F1 Home"), home_view, None)];
+        for (i, app) in self.apps.iter().filter(|a| !a.home).enumerate() {
             let key = if i < 8 { alloc::format!("F{} ", i + 2) } else { String::new() };
             let ended = if app.running { "" } else { " (ended)" };
             tabs.push((alloc::format!("{key}{}{ended}", app.name), View::App(app.id), Some(app.id)));
@@ -1004,6 +1047,11 @@ impl Desktop {
 
     /// Switch the app panel to Home or an app; a running app gets the focus.
     fn show(&mut self, view: View) {
+        // Home is the Home program, when one runs.
+        let view = match (view, self.home_app) {
+            (View::Home, Some(id)) => View::App(id),
+            _ => view,
+        };
         if let View::App(id) = view {
             if !self.apps.iter().any(|a| a.id == id) {
                 return;
@@ -1064,7 +1112,7 @@ impl Desktop {
             }
             f if (key::F1 + 1..=key::F1 + 8).contains(&f) => {
                 let i = (f - key::F1 - 1) as usize;
-                if let Some(id) = self.apps.get(i).map(|a| a.id) {
+                if let Some(id) = self.apps.iter().filter(|a| !a.home).nth(i).map(|a| a.id) {
                     self.show(View::App(id));
                 }
                 return Step::Handled;

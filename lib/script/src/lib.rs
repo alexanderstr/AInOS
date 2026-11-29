@@ -21,6 +21,7 @@
 extern crate alloc;
 
 pub mod ast;
+pub mod bytecode;
 mod names;
 mod interp;
 mod lexer;
@@ -28,6 +29,7 @@ mod library;
 pub mod memfs;
 mod parser;
 pub mod value;
+mod vm;
 
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -74,6 +76,10 @@ pub const FILES: &str = "files";
 /// Capability for graphics: the `screen` module (drawing, keys, clicks),
 /// which the Host provides.
 pub const SCREEN: &str = "screen";
+
+/// Capability to start other programs: the `apps` module (`apps.start(name,
+/// arg)`, and `apps.arg()` for what this program was started with).
+pub const APPS: &str = "apps";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ErrorKind {
@@ -125,9 +131,59 @@ pub fn run(source: &str, host: &mut dyn Host, modules: &[&str]) -> Result<(), Er
     run_with_limit(source, host, modules, DEFAULT_MAX_STEPS)
 }
 
+/// Run with a step limit. Runs as bytecode (faster); a program the
+/// compiler doesn't handle yet runs on the tree-walking interpreter.
 pub fn run_with_limit(source: &str, host: &mut dyn Host, modules: &[&str], max_steps: u64) -> Result<(), Error> {
     let program = parser::parse(source)?;
-    interp::Interp::new(host, modules, max_steps).run(&program)
+    match bytecode::compile(&program) {
+        Ok(code) => interp::Interp::new(host, modules, max_steps).run_code(&code),
+        Err(_) => interp::Interp::new(host, modules, max_steps).run(&program),
+    }
+}
+
+/// Run on the tree-walking interpreter only (for comparing with bytecode).
+pub fn run_tree(source: &str, host: &mut dyn Host, modules: &[&str]) -> Result<(), Error> {
+    let program = parser::parse(source)?;
+    interp::Interp::new(host, modules, DEFAULT_MAX_STEPS).run(&program)
+}
+
+/// Compile a program to bytecode bytes (for an AEX file's CODE section).
+/// Ok(None): valid, but the compiler doesn't handle it yet.
+pub fn compile(source: &str) -> Result<Option<alloc::vec::Vec<u8>>, Error> {
+    Ok(bytecode::compile_source(source)?.map(|code| bytecode::encode(&code, source)))
+}
+
+/// A program ready to run: bytecode, or (for code the compiler doesn't
+/// handle yet) the syntax tree for the tree-walking interpreter.
+pub enum Prepared {
+    Bytecode(Rc<bytecode::Code>),
+    Tree(alloc::vec::Vec<ast::Stmt>),
+}
+
+/// Get a program ready: use the saved bytecode if it was made from exactly
+/// this source and format version; otherwise compile again. The second
+/// value is new bytecode to save (when the saved one was missing or stale).
+pub fn prepare(source: &str, saved: Option<&[u8]>) -> Result<(Prepared, Option<alloc::vec::Vec<u8>>), Error> {
+    if let Some(code) = saved.and_then(|b| bytecode::decode(b, source)) {
+        return Ok((Prepared::Bytecode(code), None));
+    }
+    let program = parser::parse(source)?;
+    Ok(match bytecode::compile(&program) {
+        Ok(code) => {
+            let fresh = bytecode::encode(&code, source);
+            (Prepared::Bytecode(code), Some(fresh))
+        }
+        Err(_) => (Prepared::Tree(program), None),
+    })
+}
+
+/// Run a prepared program.
+pub fn run_prepared(p: &Prepared, host: &mut dyn Host, modules: &[&str]) -> Result<(), Error> {
+    let mut i = interp::Interp::new(host, modules, DEFAULT_MAX_STEPS);
+    match p {
+        Prepared::Bytecode(code) => i.run_code(code),
+        Prepared::Tree(program) => i.run(program),
+    }
 }
 
 #[cfg(test)]

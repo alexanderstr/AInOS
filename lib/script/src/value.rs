@@ -21,6 +21,8 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Dict(Rc<RefCell<BTreeMap<Key, Value>>>),
     Func(Rc<Function>),
+    /// A compiled function (bytecode.rs).
+    Code(Rc<crate::bytecode::Code>),
     Builtin(&'static str),
     /// An OS API module such as `files` (only if the program may use it).
     Module(Rc<str>),
@@ -29,7 +31,8 @@ pub enum Value {
     /// An open file (from `open()`).
     File(Rc<RefCell<FileState>>),
     /// A raised exception value: (kind, message), e.g. ("ValueError", "bad input").
-    Exception(Rc<str>, Rc<str>),
+    /// (One shared pointer, so this rare kind doesn't make every value bigger.)
+    Exception(Rc<(Rc<str>, Rc<str>)>),
 }
 
 /// An open file. Its whole text is held in memory; changes are written to
@@ -70,7 +73,7 @@ impl Value {
             Value::Str(_) => "str",
             Value::List(_) => "list",
             Value::Dict(_) => "dict",
-            Value::Func(_) | Value::Builtin(_) => "function",
+            Value::Func(_) | Value::Code(_) | Value::Builtin(_) => "function",
             Value::Module(_) | Value::Lib(_) => "module",
             Value::File(_) => "file",
             Value::Exception(..) => "exception",
@@ -104,7 +107,7 @@ impl Value {
     pub fn display(&self) -> String {
         match self {
             Value::Str(s) => String::from(&**s),
-            Value::Exception(_, msg) => String::from(&**msg),
+            Value::Exception(e) => String::from(&*e.1),
             other => other.repr(),
         }
     }
@@ -145,11 +148,12 @@ impl Value {
                 format!("{{{}}}", items.join(", "))
             }
             Value::Func(f) => format!("<function {}>", f.name),
+            Value::Code(c) => format!("<function {}>", c.name),
             Value::Builtin(n) => format!("<built-in function {n}>"),
             Value::Module(n) => format!("<module {n}>"),
             Value::Lib(n) => format!("<module '{n}'>"),
             Value::File(f) => format!("<file '{}' mode '{}'>", f.borrow().path, f.borrow().mode),
-            Value::Exception(kind, msg) => format!("{kind}({})", Value::Str(msg.clone()).repr()),
+            Value::Exception(e) => format!("{}({})", e.0, Value::Str(e.1.clone()).repr()),
         }
     }
 }

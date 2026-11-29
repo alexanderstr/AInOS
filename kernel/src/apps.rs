@@ -55,66 +55,109 @@ pub fn path_of(name: &str) -> String {
 
 /// Run a program by name or path.
 pub fn run(name: &str) {
+    start(name, None, false);
+}
+
+/// The program that runs on the Home tab after boot, if it's installed.
+pub const HOME_APP: &str = "files";
+
+/// Start a program. `arg` is handed to it (`apps.arg()`, e.g. a file to
+/// open); `home` makes it the Home tab's program. Returns its task, if it
+/// runs as one (graphic shell).
+pub fn start(name: &str, arg: Option<String>, home: bool) -> Option<crate::tasks::TaskId> {
     let path = path_of(name);
     let bytes = match storage::with(|d| d.read(&path)) {
         Ok(b) => b,
-        Err(e) => return say!("run: {path}: {e}"),
+        Err(e) => {
+            say!("run: {path}: {e}");
+            return None;
+        }
     };
     let aex = match Aex::parse(&bytes) {
         Ok(a) => a,
-        Err(e) => return say!("run: {path}: {e}"),
+        Err(e) => {
+            say!("run: {path}: {e}");
+            return None;
+        }
     };
     if aex.header.kind != aex::kind::PROGRAM {
-        return say!("run: {path} is a {}, not a program", aex::kind::name(aex.header.kind));
+        say!("run: {path} is a {}, not a program", aex::kind::name(aex.header.kind));
+        return None;
     }
     let info = ProgramInfo::from_manifest(aex.text(aex::section::MANIFEST).unwrap_or(""));
     // "ainos-python": programs made before the rename (AInOS → SeedOS).
     if info.runtime != "seed-python" && info.runtime != "ainos-python" {
-        return say!("run: {path}: unknown runtime '{}'", info.runtime);
+        say!("run: {path}: unknown runtime '{}'", info.runtime);
+        return None;
     }
     let Some(source) = aex.text(aex::section::SOURCE) else {
-        return say!("run: {path} has no SOURCE section");
+        say!("run: {path} has no SOURCE section");
+        return None;
+    };
+
+    // Bytecode: use the saved one if it matches the source; otherwise
+    // compile now and save it into the program file for next time.
+    let prepared = match script::prepare(source, aex.code_for(aex::arch::SEED_BYTECODE)) {
+        Ok((prepared, fresh)) => {
+            if let Some(code) = fresh {
+                if let Ok(updated) = brain::with_bytecode(&bytes, code) {
+                    let _ = storage::with(|d| d.write(&path, &updated));
+                }
+            }
+            prepared
+        }
+        Err(e) => {
+            say!("run: {path}: {e}");
+            return None;
+        }
     };
 
     // Capabilities come from the manifest (approved when the program was saved).
     let caps: Vec<String> = info.requires.iter().filter(|r| r.as_str() != "console").cloned().collect();
-    let source = String::from(source);
+    let arg = arg.unwrap_or_default();
 
     if !crate::desktop::active() {
         // Text console: the program runs here until it ends.
         say!("--- {} {} (type quit or press Ctrl-C to leave) ---", info.name, info.version);
-        let ending = run_source(&info.name, &source, &caps);
+        let ending = run_prepared(&info.name, &prepared, &caps, arg);
         say!("{ending}");
-        return;
+        return None;
     }
 
     // Graphic shell: the program becomes a task with its own tab; the chat
-    // stays usable while it runs.
-    if let Some(id) = crate::desktop::find_running(&info.name) {
-        crate::desktop::show_app(id);
-        return say!("{} is already running - switched to its tab.", info.name);
+    // stays usable while it runs. (Started with an argument — like the
+    // editor with a file — it's a new window even if one is open.)
+    if arg.is_empty() && !home {
+        if let Some(id) = crate::desktop::find_running(&info.name) {
+            crate::desktop::show_app(id);
+            say!("{} is already running - switched to its tab.", info.name);
+            return Some(id);
+        }
     }
     let (name, version) = (info.name.clone(), info.version.clone());
     let task_name = name.clone();
     let id = crate::tasks::spawn(Box::new(move || {
         say!("--- {name} {version} (type quit or press Ctrl-C to leave) ---");
-        let ending = run_source(&name, &source, &caps);
+        let ending = run_prepared(&name, &prepared, &caps, arg);
         if let Some(id) = crate::tasks::current() {
             crate::desktop::app_finished(id, &format!("\n{ending}\n"));
         }
     }));
-    crate::desktop::app_started(id, &task_name);
-    say!("Started {} {} in a new tab.", task_name, info.version);
-    // Let it run until it first waits (shows its first prompt).
+    crate::desktop::app_started(id, &task_name, home);
+    if crate::tasks::current().is_none() && !home {
+        say!("Started {} {} in a new tab.", task_name, info.version);
+    }
+    // Let it run until it first waits (from an app, the shell starts it next).
     crate::desktop::run_app(id);
+    Some(id)
 }
 
-/// Run a program's source to the end; returns the closing line
+/// Run a prepared program to the end; returns the closing line
 /// ("--- calculator finished ---").
-fn run_source(name: &str, source: &str, caps: &[String]) -> String {
+fn run_prepared(name: &str, prepared: &script::Prepared, caps: &[String], arg: String) -> String {
     let caps: Vec<&str> = caps.iter().map(|c| c.as_str()).collect();
-    let mut host = KernelHost { cwd: String::from("/home") };
-    match script::run(source, &mut host, &caps) {
+    let mut host = KernelHost { cwd: String::from("/home"), arg };
+    match script::run_prepared(prepared, &mut host, &caps) {
         Ok(()) => format!("--- {name} finished ---"),
         Err(e) if e.kind == ErrorKind::Stopped => format!("--- {name} stopped ---"),
         Err(e) => format!("--- {name} crashed: {e} ---"),
@@ -126,6 +169,8 @@ fn run_source(name: &str, source: &str, caps: &[String]) -> String {
 struct KernelHost {
     /// The program's current folder (os.getcwd / os.chdir).
     cwd: String,
+    /// What it was started with (`apps.arg()`), e.g. a file to open.
+    arg: String,
 }
 
 /// FAT32 errors as Python exceptions ("FileNotFoundError: ...").
@@ -226,6 +271,25 @@ impl Host for KernelHost {
     fn call(&mut self, module: &str, function: &str, args: &[Value]) -> Result<Value, String> {
         if module == script::SCREEN {
             return crate::appscreen::call(function, args); // graphics (needs "screen" in requires)
+        }
+        if module == script::APPS {
+            // Programs starting programs (needs "apps" in requires).
+            return match function {
+                "arg" => Ok(Value::str(&self.arg)),
+                "start" => {
+                    let name = match args.first() {
+                        Some(Value::Str(n)) => String::from(&**n),
+                        _ => return Err(String::from("TypeError: apps.start() needs a program name")),
+                    };
+                    let arg = match args.get(1) {
+                        Some(Value::Str(a)) => Some(String::from(&**a)),
+                        Some(Value::None) | None => None,
+                        Some(v) => Some(v.display()),
+                    };
+                    Ok(Value::Bool(start(&name, arg, false).is_some()))
+                }
+                _ => Err(format!("AttributeError: apps has no '{function}' (it has start, arg)")),
+            };
         }
         if (module, function) == ("os", "system") {
             // Only clearing the screen is supported (programs use it to redraw).
