@@ -1,7 +1,7 @@
-# Ainos kernel
+# SeedOS kernel
 
 ## Boot
-The Ainos loader (a UEFI program) places this kernel at 0x4800_0000, calls
+The SeedOS loader (a UEFI program) places this kernel at 0x4800_0000, calls
 ExitBootServices, and jumps to `_start` with the BootInfo address in x0.
 `_start` masks interrupts, sets up a 1 MB stack and calls `kernel_main`.
 

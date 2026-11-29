@@ -1,6 +1,6 @@
 //! A tiny worker pool: run one job on several CPU cores at once.
 //!
-//! The same code works on the Mac (workers are threads) and inside Ainos
+//! The same code works on the Mac (workers are threads) and inside SeedOS
 //! (workers are real CPU cores the kernel woke up). It needs no operating
 //! system — only atomic counters in shared memory:
 //!

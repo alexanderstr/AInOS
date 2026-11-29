@@ -1,4 +1,4 @@
-# AEX — the Ainos EXecutable format
+# AEX — the AI-native EXecutable format
 
 **Status:** v0.1. Header, section table, MANIFEST, INTENT, HISTORY, DOCS and CODE are
 implemented (`lib/aex`, `tools/aex-pack`). Everything marked *(planned)* has a
@@ -8,7 +8,7 @@ reserved section number and a defined meaning, but no implementation yet.
 
 An AEX file is **AI-native**: it carries not just machine code, but *why* the
 program exists, *what* it promises, *how it got here*, and *how to check it*.
-It maps directly onto the Ainos principles:
+It maps directly onto the SeedOS principles:
 
 | Principle | Where it lives in AEX |
 |---|---|
@@ -32,7 +32,7 @@ Three layers, three audiences:
 ```
 INTENT (prompt, written by a human)
   → TESTS drafted by the LLM, reviewed and approved by the human
-  → SOURCE written by the LLM (Rust today; Ainos IL later)
+  → SOURCE written by the LLM (Rust today; SeedOS IL later)
   → compiler → CODE for each architecture
   → tests pass → human approves → packed into an .aex
 ```
@@ -65,7 +65,7 @@ offset 64     Sections, in the order written. Text sections first (each 16-byte
 
 | Offset | Size | Field | Notes |
 |---|---|---|---|
-| 0 | 10 | magic | `AINOS-AEX\0` |
+| 0 | 10 | magic | `SEEDOS-AEX` |
 | 10 | 1 | version_major | 0 |
 | 11 | 1 | version_minor | 1 |
 | 12 | 2 | section_count | |
@@ -112,7 +112,7 @@ program. Text sections are for humans, tools and the AI.
 ### MANIFEST — identity and contract
 
 ```toml
-name     = "ainos.games.blocks"
+name     = "seed.games.blocks"
 kind     = "app"
 version  = "1.2.0"
 summary  = "Falling-block puzzle game: fit pieces together to clear lines."
@@ -244,4 +244,4 @@ to that library's function table. Calls are then ordinary function calls.
 | 0.3 | `requires` enforced by the kernel; libraries + interfaces |
 | 0.4 | TESTS run on install/update; parent links + rollback |
 | 0.5 | HOOKS with the brain (needs an instruction-following model, e.g. Qwen2.5-Coder) |
-| later | SOURCE + Ainos IL; programs created inside Ainos by its own LLM |
+| later | SOURCE + SeedOS IL; programs created inside SeedOS by its own LLM |

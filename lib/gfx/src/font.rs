@@ -1,8 +1,8 @@
-//! The Ainos font: 5×7 pixel characters, drawn as ASCII art.
+//! The SeedOS font: 5×7 pixel characters, drawn as ASCII art.
 //!
 //! Each character is 7 rows of 5 columns; '#' = pixel on, '.' = off.
 //! Characters sit in a 6×8 cell (1 column and 1 row of spacing).
-//! Covers printable ASCII (space to '~'). Original design for Ainos.
+//! Covers printable ASCII (space to '~'). Original design for SeedOS.
 
 pub const GLYPH_W: usize = 5;
 pub const GLYPH_H: usize = 7;

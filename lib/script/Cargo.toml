@@ -1,0 +1,9 @@
+[package]
+name = "script"
+version = "0.1.0"
+edition = "2024"
+description = "SeedOS Python: a small interpreter for the Python subset AI-written SeedOS programs use"
+
+# libm: math functions (pow, floor...) without an operating system.
+[dependencies]
+libm = "0.2.16"

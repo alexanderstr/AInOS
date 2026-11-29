@@ -1,12 +1,15 @@
 [package]
 name = "kernel"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
-description = "The Ainos kernel: runs after UEFI is gone"
+description = "The SeedOS kernel: runs after UEFI is gone"
 
 [dependencies]
 aex = { path = "../lib/aex" }
 bootinfo = { path = "../lib/bootinfo" }
+fat32 = { path = "../lib/fat32" }
+script = { path = "../lib/script" }
+brain = { path = "../lib/brain" }
 gfx = { path = "../lib/gfx" }
 llm = { path = "../lib/llm" }
 

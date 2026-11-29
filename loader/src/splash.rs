@@ -1,6 +1,6 @@
 //! The boot splash, as seen from the loader.
 //!
-//! With a screen, it draws the shared Ainos splash (`gfx::splash`); the
+//! With a screen, it draws the shared SeedOS splash (`gfx::splash`); the
 //! kernel later continues the same splash while it starts the language
 //! model. Without a screen (`run.sh --serial`), status lines are printed as
 //! text instead.
@@ -20,7 +20,7 @@ impl<'a> Splash<'a> {
     pub fn new(screen: Option<Screen>, console: &'a Console) -> Splash<'a> {
         match &screen {
             Some(s) => splash::draw(s, "loader v0.1"),
-            None => console.print("\nAInOS loader v0.1\n"),
+            None => console.print("\nSeedOS loader v0.1\n"),
         }
         Splash { screen, console }
     }

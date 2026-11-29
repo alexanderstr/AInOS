@@ -1,0 +1,4 @@
+Welcome to SeedOS!
+
+This is your home folder on the SeedOS data disk.
+Programs the AI builds are saved in /apps.

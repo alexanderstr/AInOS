@@ -1,4 +1,4 @@
-//! Run the Ainos LLM engine on the Mac (for testing and debugging).
+//! Run the SeedOS LLM engine on the Mac (for testing and debugging).
 //!
 //!   cargo run --release --example run -- [options]
 //!

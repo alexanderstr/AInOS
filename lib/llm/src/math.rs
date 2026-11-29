@@ -1,7 +1,7 @@
 //! Math functions for a world without an operating system.
 //!
 //! Rust's `sqrt`, `exp`, `sin`, `cos` live in the standard library, which
-//! Ainos cannot use. We use `libm` instead: a pure-Rust math library that
+//! SeedOS cannot use. We use `libm` instead: a pure-Rust math library that
 //! works anywhere. These small wrappers keep the rest of the code tidy.
 //! The tests at the bottom check them against the Mac's own math library.
 

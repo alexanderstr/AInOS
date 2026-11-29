@@ -77,7 +77,7 @@ extern "C" fn exception_handler(index: u64, esr: u64, elr: u64, far: u64) -> ! {
     say!("    at code address  {elr:#x}");
     say!("    memory address   {far:#x}");
     say!("    ESR {esr:#x} (class {class:#x}), vector slot {index}");
-    say!("*** Ainos stopped. Restart QEMU to try again.");
+    say!("*** SeedOS stopped. Restart QEMU to try again.");
     loop {
         unsafe { core::arch::asm!("wfi") };
     }

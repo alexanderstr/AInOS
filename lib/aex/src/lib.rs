@@ -1,4 +1,4 @@
-//! AEX — the Ainos EXecutable format (version 0.1).
+//! AEX — the AI-native EXecutable format (version 0.1).
 //!
 //! An AEX file is AI-native: besides machine code it carries the program's
 //! intent (the prompt it was built from), history, docs and contract, as
@@ -23,7 +23,9 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 /// First 10 bytes of every AEX file.
-pub const MAGIC: [u8; 10] = *b"AINOS-AEX\0";
+pub const MAGIC: [u8; 10] = *b"SEEDOS-AEX";
+/// Magic of files made before the rename (AInOS → SeedOS); still accepted.
+pub const LEGACY_MAGIC: [u8; 10] = *b"AINOS-AEX\0";
 pub const VERSION_MAJOR: u8 = 0;
 pub const VERSION_MINOR: u8 = 1;
 pub const HEADER_SIZE: usize = 64;
@@ -133,7 +135,7 @@ pub struct Aex<'a> {
 impl<'a> Aex<'a> {
     /// Check and parse a file. Never panics on bad input.
     pub fn parse(data: &'a [u8]) -> Result<Aex<'a>, &'static str> {
-        if data.len() < HEADER_SIZE || data[..10] != MAGIC {
+        if data.len() < HEADER_SIZE || (data[..10] != MAGIC && data[..10] != LEGACY_MAGIC) {
             return Err("not an AEX file");
         }
         let header = Header {

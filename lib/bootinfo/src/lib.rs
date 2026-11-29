@@ -9,8 +9,8 @@
 
 #![no_std]
 
-/// "AINOSBOO": lets the kernel check it really got a BootInfo.
-pub const MAGIC: u64 = 0x4F4F_4253_4F4E_4941;
+/// "SEEDBOOT": lets the kernel check it really got a BootInfo.
+pub const MAGIC: u64 = 0x544F_4F42_4445_4553;
 
 #[repr(C)]
 pub struct BootInfo {
@@ -74,8 +74,8 @@ pub mod memory_kind {
     /// Free for the kernel to use.
     pub const USABLE: u32 = 0;
     /// Holds the kernel, the BootInfo and the preloaded files.
-    pub const AINOS: u32 = 1;
-    /// Was used by UEFI before it exited; reusable later (once Ainos owns its page tables).
+    pub const SEEDOS: u32 = 1;
+    /// Was used by UEFI before it exited; reusable later (once SeedOS owns its page tables).
     pub const RECLAIMABLE: u32 = 2;
     /// Kept by the firmware forever (runtime services).
     pub const FIRMWARE: u32 = 3;
@@ -85,7 +85,7 @@ pub mod memory_kind {
     pub fn name(kind: u32) -> &'static str {
         match kind {
             USABLE => "usable",
-            AINOS => "ainos (kernel + files)",
+            SEEDOS => "seedos (kernel + files)",
             RECLAIMABLE => "reclaimable (old UEFI)",
             FIRMWARE => "firmware",
             _ => "reserved",

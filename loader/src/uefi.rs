@@ -1,9 +1,9 @@
-//! Hand-written definitions of the UEFI firmware structures Ainos uses.
+//! Hand-written definitions of the UEFI firmware structures SeedOS uses.
 //!
 //! The firmware gives us a "system table": a struct of pointers to services.
 //! Each service is itself a struct of function pointers. Field ORDER matters:
 //! it must match the UEFI specification exactly, because the firmware and
-//! Ainos must agree where each pointer lives in memory. `#[repr(C)]` tells
+//! SeedOS must agree where each pointer lives in memory. `#[repr(C)]` tells
 //! Rust to lay the fields out in the order written, like C would.
 
 use core::ffi::c_void;

@@ -1,4 +1,4 @@
-//! Chat with a Qwen GGUF model on the Mac (for testing the Ainos LLM engine).
+//! Chat with a Qwen GGUF model on the Mac (for testing the SeedOS LLM engine).
 //!
 //!   cargo run --release --example chat -- "Write a function that reverses a string"
 //!
@@ -14,7 +14,7 @@ use llm::{BpeTokenizer, ChatSession, Gguf, Qwen, Sampler, WorkerPool};
 use std::io::Write;
 use std::time::{Instant, SystemTime};
 
-/// Workers are plain threads here; inside Ainos they are real CPU cores.
+/// Workers are plain threads here; inside SeedOS they are real CPU cores.
 static POOL: WorkerPool = WorkerPool::new(std::thread::yield_now, || {});
 
 fn main() {

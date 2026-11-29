@@ -2,6 +2,6 @@
 name = "gfx"
 version = "0.1.0"
 edition = "2024"
-description = "Ainos pixel drawing and built-in font (shared by loader and kernel)"
+description = "SeedOS pixel drawing and built-in font (shared by loader and kernel)"
 
 [dependencies]

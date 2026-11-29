@@ -1,8 +1,8 @@
-//! Memory allocation for Ainos.
+//! Memory allocation for SeedOS.
 //!
 //! Rust's `Vec`, `String` and `Box` need a "global allocator": something
 //! that hands out memory on request. For now we simply ask the UEFI firmware
-//! (`allocate_pool` / `free_pool`). Later, when Ainos takes over the machine,
+//! (`allocate_pool` / `free_pool`). Later, when SeedOS takes over the machine,
 //! it will manage memory itself — and only this file needs to change.
 
 use crate::uefi::{BootServices, LOADER_DATA, SUCCESS};

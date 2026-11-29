@@ -2,7 +2,7 @@
 name = "loader"
 version = "0.1.0"
 edition = "2024"
-description = "Ainos loader: a small UEFI program that shows the splash screen, preloads files and starts the kernel"
+description = "SeedOS loader: a small UEFI program that shows the splash screen, preloads files and starts the kernel"
 
 [dependencies]
 aex = { path = "../lib/aex" }

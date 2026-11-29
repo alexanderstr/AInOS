@@ -85,6 +85,8 @@ pub struct Qwen<'a> {
     state: State,
     /// Extra CPU cores to share the matrix work with (None = one core).
     pool: Option<&'a WorkerPool>,
+    /// Which ChatSession's system prompt is currently in the KV cache (0 = none).
+    pub cache_owner: u64,
 }
 
 impl<'a> Qwen<'a> {
@@ -158,7 +160,7 @@ impl<'a> Qwen<'a> {
                 .collect(),
             xq: QuantizedVec::new(c.dim.max(c.hidden_dim)),
         };
-        Ok(Qwen { config, embedding, layers, output_norm, output, state, pool: None })
+        Ok(Qwen { config, embedding, layers, output_norm, output, state, pool: None, cache_owner: 0 })
     }
 
     /// Share the work with the workers of `pool` (other CPU cores).

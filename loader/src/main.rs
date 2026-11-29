@@ -1,7 +1,7 @@
-//! The Ainos loader.
+//! The SeedOS loader.
 //!
 //! A small UEFI program (UEFI only runs programs in its own PE format). Its
-//! only job is to start the real Ainos kernel:
+//! only job is to start the real SeedOS kernel:
 //!
 //!   1. show the splash screen
 //!   2. read kernel.aex (our own AEX format) and place it at its address
@@ -272,7 +272,7 @@ fn exit_boot_services(image: Handle, boot: *mut BootServices) -> Result<&'static
             pages: d.number_of_pages,
             kind: match d.memory_type {
                 memory_type::CONVENTIONAL => memory_kind::USABLE,
-                memory_type::LOADER_CODE | memory_type::LOADER_DATA => memory_kind::AINOS,
+                memory_type::LOADER_CODE | memory_type::LOADER_DATA => memory_kind::SEEDOS,
                 memory_type::BOOT_SERVICES_CODE | memory_type::BOOT_SERVICES_DATA => memory_kind::RECLAIMABLE,
                 memory_type::RUNTIME_SERVICES_CODE | memory_type::RUNTIME_SERVICES_DATA => memory_kind::FIRMWARE,
                 _ => memory_kind::RESERVED,
@@ -295,7 +295,7 @@ fn panic(info: &PanicInfo) -> ! {
     let st = SYSTEM_TABLE.load(Ordering::Acquire);
     if !st.is_null() {
         let console = unsafe { Console::new(st) };
-        console.print_fmt(format_args!("\n*** Ainos loader crashed: {info}\n"));
+        console.print_fmt(format_args!("\n*** SeedOS loader crashed: {info}\n"));
     }
     halt()
 }

@@ -1,4 +1,4 @@
-//! The Ainos boot splash: "AInOS" title, progress bar, status line.
+//! The SeedOS boot splash: "SeedOS" title, progress bar, status line.
 //!
 //! Shared by the loader (which draws it and loads files) and the kernel
 //! (which finishes it while starting the language model), so both draw
@@ -32,8 +32,8 @@ pub fn draw(s: &Screen, version_label: &str) {
     s.clear(BACKGROUND);
     let title_scale = (s.width / 60).clamp(4, 12);
     let y = s.height * 30 / 100;
-    s.draw_text_centered(y, "AInOS", title_scale, TITLE, None);
-    s.draw_text_centered(y + CELL_H * title_scale + 12, "an AI-native operating system", 2, SUBTLE, None);
+    s.draw_text_centered(y, "SeedOS", title_scale, TITLE, None);
+    s.draw_text_centered(y + CELL_H * title_scale + 12, "an AI-native OS that grows itself", 2, SUBTLE, None);
     let (x, y, w, h) = bar_rect(s);
     s.fill_rect(x, y, w, h, BAR_EMPTY);
     s.draw_text(s.width - text_width(version_label, 2) - 16, s.height - 32, version_label, 2, SUBTLE, None);

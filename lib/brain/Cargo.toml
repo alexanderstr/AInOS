@@ -1,0 +1,10 @@
+[package]
+name = "brain"
+version = "0.1.0"
+edition = "2024"
+description = "SeedOS's AI logic: the program builder, the request router, AEX packaging"
+
+[dependencies]
+aex = { path = "../aex" }
+llm = { path = "../llm" }
+script = { path = "../script" }

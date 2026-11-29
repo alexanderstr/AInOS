@@ -29,7 +29,7 @@ pub const Q8_BLOCK_BYTES: usize = 34;
 #[inline]
 pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
-    // Safety: dotprod/neon are present on every CPU Ainos runs on (see top),
+    // Safety: dotprod/neon are present on every CPU SeedOS runs on (see top),
     // and all reads stay within `n`.
     unsafe { dot_f32_neon(a.as_ptr(), b.as_ptr(), n) }
 }

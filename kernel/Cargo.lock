@@ -11,17 +11,33 @@ name = "bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "brain"
+version = "0.1.0"
+dependencies = [
+ "aex",
+ "llm",
+ "script",
+]
+
+[[package]]
+name = "fat32"
+version = "0.1.0"
+
+[[package]]
 name = "gfx"
 version = "0.1.0"
 
 [[package]]
 name = "kernel"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aex",
  "bootinfo",
+ "brain",
+ "fat32",
  "gfx",
  "llm",
+ "script",
 ]
 
 [[package]]
@@ -32,6 +48,13 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "llm"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "script"
 version = "0.1.0"
 dependencies = [
  "libm",

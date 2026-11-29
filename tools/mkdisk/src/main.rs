@@ -276,7 +276,7 @@ fn long_name(name: &str, short: &[u8; 11]) -> Vec<u8> {
 fn boot_sector(total_sectors: u64, fat_sectors: u64) -> [u8; 512] {
     let mut b = [0u8; 512];
     b[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]); // jump (unused on UEFI)
-    b[3..11].copy_from_slice(b"AINOS   ");
+    b[3..11].copy_from_slice(b"SEEDOS  ");
     b[11..13].copy_from_slice(&(SECTOR as u16).to_le_bytes());
     b[13] = SECTORS_PER_CLUSTER as u8;
     b[14..16].copy_from_slice(&(RESERVED_SECTORS as u16).to_le_bytes());
@@ -292,7 +292,7 @@ fn boot_sector(total_sectors: u64, fat_sectors: u64) -> [u8; 512] {
     b[64] = 0x80; // drive number
     b[66] = 0x29; // extended boot signature
     b[67..71].copy_from_slice(&0x41494E4Fu32.to_le_bytes()); // volume id "AINO"
-    b[71..82].copy_from_slice(b"AINOS      ");
+    b[71..82].copy_from_slice(b"SEEDOS     ");
     b[82..90].copy_from_slice(b"FAT32   ");
     b[510] = 0x55;
     b[511] = 0xAA;

@@ -1,7 +1,7 @@
-Ainos — Architecture Summary
+SeedOS — Architecture Summary
 An experimental AI-native, self-evolving operating system.
 
-Core philosophy: Ainos should be machine-executable, machine-understandable, machine-modifiable and machine-verifiable.
+Core philosophy: SeedOS should be machine-executable, machine-understandable, machine-modifiable and machine-verifiable.
 Architectural priorities
 Architectural decision	Priority
 Self-describing system components	Critical

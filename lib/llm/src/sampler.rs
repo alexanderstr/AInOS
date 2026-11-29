@@ -5,6 +5,8 @@
 //!   temperature = more surprising choices.
 //! - top-p (e.g. 0.9): only choose among the most likely tokens that together
 //!   make up 90% of the probability, cutting off the weird long tail.
+//! - repetition penalty (e.g. 1.1): tokens used recently get a lower score,
+//!   so the model is less likely to get stuck repeating itself.
 
 use crate::transformer::softmax;
 use alloc::vec::Vec;
@@ -15,14 +17,44 @@ pub struct Sampler {
     rng_state: u64,
     /// Scratch space for top-p: (probability, token id).
     candidates: Vec<(f32, usize)>,
+    /// 1.0 = off. Scores of recently chosen tokens are divided by this.
+    repeat_penalty: f32,
+    /// The most recently chosen tokens (up to REPEAT_WINDOW).
+    recent: Vec<usize>,
 }
+
+/// How many recent tokens the repetition penalty looks at.
+const REPEAT_WINDOW: usize = 64;
 
 impl Sampler {
     pub fn new(temperature: f32, top_p: f32, seed: u64) -> Sampler {
-        Sampler { temperature, top_p, rng_state: seed.max(1), candidates: Vec::new() }
+        Sampler { temperature, top_p, rng_state: seed.max(1), candidates: Vec::new(), repeat_penalty: 1.0, recent: Vec::new() }
+    }
+
+    /// Discourage repeating recent tokens (Qwen recommends about 1.05-1.1).
+    pub fn with_repeat_penalty(mut self, penalty: f32) -> Sampler {
+        self.repeat_penalty = penalty;
+        self
     }
 
     pub fn sample(&mut self, logits: &mut [f32]) -> usize {
+        if self.repeat_penalty != 1.0 {
+            for &id in &self.recent {
+                let l = &mut logits[id];
+                *l = if *l > 0.0 { *l / self.repeat_penalty } else { *l * self.repeat_penalty };
+            }
+        }
+        let token = self.pick(logits);
+        if self.repeat_penalty != 1.0 {
+            if self.recent.len() == REPEAT_WINDOW {
+                self.recent.remove(0);
+            }
+            self.recent.push(token);
+        }
+        token
+    }
+
+    fn pick(&mut self, logits: &mut [f32]) -> usize {
         if self.temperature == 0.0 {
             return argmax(logits);
         }

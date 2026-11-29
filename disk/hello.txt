@@ -1,2 +1,2 @@
-Hi! This file lives on the Ainos disk.
+Hi! This file lives on the SeedOS disk.
 It was read by the UEFI FAT driver.

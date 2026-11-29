@@ -1,0 +1,7 @@
+[package]
+name = "fat32"
+version = "0.1.0"
+edition = "2024"
+description = "FAT32 file system (read and write) over any block device; no operating system needed"
+
+[dependencies]

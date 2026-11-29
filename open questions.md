@@ -1,7 +1,7 @@
 # Open Questions
 
 ## Booting on real hardware (deferred — QEMU only for now)
-- Ainos is ARM64 and runs in QEMU on the Mac. Booting directly on Apple Silicon hardware is very hard (Apple's boot chain, undocumented hardware — see the Asahi Linux project for scale; their m1n1 + U-Boot path provides UEFI, so our loader could in principle run there). Is real hardware ever a goal, or is "Ainos runs in a VM" enough?
+- SeedOS is ARM64 and runs in QEMU on the Mac. Booting directly on Apple Silicon hardware is very hard (Apple's boot chain, undocumented hardware — see the Asahi Linux project for scale; their m1n1 + U-Boot path provides UEFI, so our loader could in principle run there). Is real hardware ever a goal, or is "SeedOS runs in a VM" enough?
 - If we ever want a real PC (x86_64), the loader and most of the kernel port easily; the CPU-specific parts (exceptions, timer, serial) need an x86 version.
 
 ## Kernel

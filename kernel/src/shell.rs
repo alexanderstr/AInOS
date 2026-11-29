@@ -1,0 +1,193 @@
+//! The shell: read a line, run a command — or, if it isn't a command,
+//! hand it to the AI as a plain-language request.
+
+use crate::ai::{self, Brain};
+use crate::{apps, console, heap, storage};
+use aex::Aex;
+use alloc::string::String;
+use alloc::vec::Vec;
+use bootinfo::{BootInfo, memory_kind};
+
+pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
+    let mut line = [0u8; 4096]; // long enough for pasted requests
+    loop {
+        console::print("seed> ");
+        let Some(input) = console::read_line(&mut line) else { continue };
+        let input = String::from(input.trim());
+        let (command, arg) = input.split_once(' ').unwrap_or((&input, ""));
+        let arg = arg.trim();
+        match command {
+            "" => {}
+            "help" => help(),
+            "echo" => say!("{arg}"),
+            "clear" => console::clear(),
+            "ls" | "dir" => ls(if arg.is_empty() { "/" } else { arg }),
+            "cat" => cat(info, arg),
+            "mkdir" => file_op("mkdir", arg, |d, p| d.mkdir(p)),
+            "rm" | "del" => file_op("rm", arg, |d, p| d.delete(p)),
+            "mv" => mv(arg),
+            "boot" => boot_files(info),
+            "inspect" => inspect(info, arg),
+            "apps" => list_apps(),
+            "run" => apps::run(arg),
+            "ai" => ai::answer(&mut brain, arg),
+            "mem" => mem(info),
+            "crash" => crash(),
+            // A program's name runs it: "calculator"
+            name if arg.is_empty() && storage::with(|d| Ok(d.exists(&apps::path_of(name)))).unwrap_or(false) => apps::run(name),
+            // Anything else is a request in plain language.
+            _ => ai::handle_request(&mut brain, &input),
+        }
+    }
+}
+
+fn help() {
+    say!("Just type what you want, e.g.  make me a calculator   or   start calculator");
+    say!("Commands:");
+    say!("  apps              list programs (in /apps)     run <name> / <name>  run a program");
+    say!("  ai <question>     ask the language model (text answer)");
+    say!("  ls [folder]       list files                   cat <file>     show a text file");
+    say!("  mkdir <folder>    make a folder                rm <path>      delete a file or empty folder");
+    say!("  mv <from> <to>    rename or move               inspect <file> show an AEX file");
+    say!("  boot              files preloaded at boot      mem            memory map and heap");
+    say!("  clear             clear the screen             crash          test the crash handler");
+    say!("In a program: type quit (or press Ctrl-C) to go back to seed>.");
+}
+
+fn ls(path: &str) {
+    let path = storage::absolute(path);
+    match storage::with(|d| d.list(&path)) {
+        Ok(entries) if entries.is_empty() => say!("  (empty)"),
+        Ok(entries) => {
+            for e in entries {
+                if e.is_dir {
+                    say!("  {:<32} <folder>", e.name);
+                } else {
+                    say!("  {:<32} {:>10} bytes", e.name, e.size);
+                }
+            }
+        }
+        Err(e) => say!("ls: {path}: {e}"),
+    }
+}
+
+/// Show printable text; replace anything else with '.'.
+fn show_text(data: &[u8]) {
+    let text: String = data
+        .iter()
+        .take(16384)
+        .map(|&b| if b == b'\n' || b == b'\t' || (0x20..0x7f).contains(&b) { b as char } else { '.' })
+        .collect();
+    console::print(&text);
+    if !text.ends_with('\n') {
+        console::print("\n");
+    }
+}
+
+/// Read from the data disk; fall back to a file preloaded at boot.
+fn read_any(info: &BootInfo, name: &str) -> Result<Vec<u8>, String> {
+    let path = storage::absolute(name);
+    match storage::with(|d| d.read(&path)) {
+        Ok(data) => Ok(data),
+        Err(e) => info.file(name.trim_start_matches('/')).map(|f| f.data().to_vec()).ok_or(e),
+    }
+}
+
+fn cat(info: &BootInfo, name: &str) {
+    if name.is_empty() {
+        return say!("usage: cat <file>");
+    }
+    match read_any(info, name) {
+        Ok(data) => show_text(&data),
+        Err(e) => say!("cat: {name}: {e}"),
+    }
+}
+
+fn file_op(cmd: &str, arg: &str, f: impl FnOnce(&mut storage::Disk, &str) -> Result<(), fat32::Error>) {
+    if arg.is_empty() {
+        return say!("usage: {cmd} <path>");
+    }
+    let path = storage::absolute(arg);
+    if let Err(e) = storage::with(|d| f(d, &path)) {
+        say!("{cmd}: {path}: {e}");
+    }
+}
+
+fn mv(arg: &str) {
+    let Some((from, to)) = arg.split_once(' ') else { return say!("usage: mv <from> <to>") };
+    let (from, to) = (storage::absolute(from.trim()), storage::absolute(to.trim()));
+    if let Err(e) = storage::with(|d| d.rename(&from, &to)) {
+        say!("mv: {e}");
+    }
+}
+
+fn boot_files(info: &BootInfo) {
+    say!("Files preloaded at boot (from the boot disk):");
+    for f in info.files() {
+        say!("  {:<40} {:>12} bytes", f.name(), f.size);
+    }
+}
+
+fn list_apps() {
+    let apps = apps::list();
+    if apps.is_empty() {
+        return say!("No programs yet. Try: make me a calculator");
+    }
+    for a in apps {
+        say!("  {:<16} {:<7} {}", a.name, a.version, a.summary);
+    }
+}
+
+fn inspect(info: &BootInfo, name: &str) {
+    if name.is_empty() {
+        return say!("usage: inspect <file>   e.g. inspect kernel.aex  or  inspect /apps/calculator.aex");
+    }
+    let path = if name.contains('/') || name.ends_with(".aex") { String::from(name) } else { apps::path_of(name) };
+    let data = match read_any(info, &path).or_else(|_| read_any(info, name)) {
+        Ok(d) => d,
+        Err(e) => return say!("inspect: {name}: {e}"),
+    };
+    let aex = match Aex::parse(&data) {
+        Ok(a) => a,
+        Err(e) => return say!("inspect: {name}: {e}"),
+    };
+    let h = aex.header;
+    say!("{name}: AEX v{}.{}, kind {}", h.version_major, h.version_minor, aex::kind::name(h.kind));
+    if h.kind != aex::kind::PROGRAM {
+        say!("  load at {:#x}, entry {:#x}, needs {} KB of memory", h.load_address, h.entry, h.memory_size / 1024);
+    }
+    say!("  sections:");
+    for s in aex.sections() {
+        let arch = if s.kind == aex::section::CODE { aex::arch::name(s.arch) } else { "" };
+        say!("    {:<9} {:>9} bytes  {arch}", aex::section::name(s.kind), s.size);
+    }
+    for kind in [aex::section::MANIFEST, aex::section::INTENT, aex::section::HISTORY, aex::section::SOURCE] {
+        if let Some(text) = aex.text(kind) {
+            say!("\n--- {} ---", aex::section::name(kind));
+            show_text(text.as_bytes());
+        }
+    }
+}
+
+fn mem(info: &BootInfo) {
+    let mut totals = [0u64; 5];
+    for r in info.memory() {
+        totals[(r.kind as usize).min(4)] += r.pages * 4096;
+    }
+    say!("Memory map ({} regions):", info.memory().len());
+    for (kind, bytes) in totals.iter().enumerate() {
+        if *bytes > 0 {
+            say!("  {:<24} {:>8.1} MB", memory_kind::name(kind as u32), *bytes as f64 / 1_048_576.0);
+        }
+    }
+    let (start, used, total) = heap::stats();
+    say!("Heap: {:.1} MB used of {:.1} MB (starts at {start:#x})", used as f64 / 1_048_576.0, total as f64 / 1_048_576.0);
+    if let Ok((free, total)) = storage::with(|d| d.space()) {
+        say!("Data disk: {:.1} MB free of {:.1} MB", free as f64 / 1_048_576.0, total as f64 / 1_048_576.0);
+    }
+}
+
+fn crash() {
+    say!("Reading from address 0xdead00000000, which doesn't exist...");
+    unsafe { core::ptr::read_volatile(0xdead_0000_0000 as *const u64) };
+}

@@ -4,7 +4,7 @@
 //! from the loader's memory map and hands out memory front to back, like
 //! tearing pages off a notepad. Freeing only works for the most recent
 //! allocation; everything else stays used. Simple and fast — good enough
-//! until Ainos needs long-running programs. Only this file will change then.
+//! until SeedOS needs long-running programs. Only this file will change then.
 
 use bootinfo::{BootInfo, memory_kind};
 use core::alloc::{GlobalAlloc, Layout};

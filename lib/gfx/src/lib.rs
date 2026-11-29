@@ -1,4 +1,4 @@
-//! Pixel drawing for Ainos: rectangles and text on a framebuffer.
+//! Pixel drawing for SeedOS: rectangles and text on a framebuffer.
 //!
 //! A framebuffer is a grid of 32-bit pixels in memory; writing a color into
 //! it makes that pixel appear on screen. Shared by the loader (splash

@@ -1,6 +1,6 @@
-# Next Steps — Ainos
+# Next Steps — SeedOS
 
-**Goal:** Ainos boots in QEMU on the Mac, and I can chat with a local LLM that writes code.
+**Goal:** SeedOS boots in QEMU on the Mac, and I can chat with a local LLM that writes code.
 
 **Setup:** Mac only · ARM64 · runs in QEMU · Rust · no HAL
 **Boot chain:** UEFI → `loader` (UEFI program, splash screen) → `kernel.aex` (our own format, UEFI gone)
@@ -20,11 +20,15 @@
 | `kernel/` | the kernel (built into `kernel.aex`); `kernel/aex/` holds its manifest, intent, history, docs |
 | `lib/aex` | the AEX format (spec: `docs/aex-format.md`) |
 | `lib/bootinfo` | loader → kernel hand-over |
-| `lib/gfx` | pixel drawing + the Ainos font |
+| `lib/gfx` | pixel drawing + the SeedOS font |
 | `lib/llm` | LLM engine (Rust port of llama2.c) |
 | `tools/aex-pack` | Mac tool: compiled kernel → `.aex` |
 | `tools/mkdisk` | Mac tool: folder → FAT32 disk image |
-| `disk/` | files that appear on Ainos's disk |
+| `lib/script` | SeedOS Python interpreter |
+| `lib/fat32` | FAT32 read/write |
+| `lib/brain` | builder, router, program packaging |
+| `data/` | template for the data disk (`build/data.img`, kept between runs) |
+| `disk/` | files that appear on SeedOS's disk |
 
 ## Phase 1 — Boots and talks (done in UEFI)
 - [x] 1. Install QEMU and Rust
@@ -32,11 +36,11 @@
 - [x] 3. Keyboard: type a line, echo it back
 - [x] 4a. LLM engine on the Mac (`lib/llm`, ~110 tokens/s with stories15M)
 - [x] 4. Load files from disk (byte-exact)
-- [x] 5. Tiny LLM inside Ainos (`ai <text>`)
+- [x] 5. Tiny LLM inside SeedOS (`ai <text>`)
 
 ## Phase 2 — Own kernel and AEX (in progress)
 - [x] AEX format v0.1 + `aex-pack` + spec (`docs/aex-format.md`)
-- [x] Loader with "AInOS" splash and real progress bar; preloads all files; exits UEFI
+- [x] Loader with "SeedOS" splash and real progress bar; preloads all files; exits UEFI
 - [x] Kernel without UEFI: serial + screen console (own font), bump heap, exception handler
 - [x] Kernel shell: `ai`, `ls`, `cat`, `inspect`, `mem`, `clear`, `crash`, `echo`
 - [ ] Keyboard in the QEMU window (virtio keyboard driver) — today input is serial only
@@ -45,10 +49,15 @@
 - [ ] Interrupts + timer, page tables (MMU), isolation, multi-core
 
 ## Phase 3 — Real coding model
-- [x] 6a. Qwen2.5-Coder-0.5B in Ainos: GGUF reader, Q8_0 math, Qwen2 network, byte-level BPE tokenizer, chat format; system prompt read during boot splash. ~3.7 tokens/s in Ainos, ~5 on the Mac
+- [x] 6a. Qwen2.5-Coder-0.5B in SeedOS: GGUF reader, Q8_0 math, Qwen2 network, byte-level BPE tokenizer, chat format; system prompt read during boot splash. ~3.7 tokens/s in SeedOS, ~5 on the Mac
 - [x] 6b. Own FAT32 disk-image builder (`tools/mkdisk`) — models no longer fit QEMU's folder disk
 - [ ] 6c. Qwen2.5-Coder-1.5B (~1.65 GB; needs more VM memory headroom and speed first)
-- [x] 7. Make it fast: NEON + SDOT (`lib/llm/src/simd.rs`), worker pool (`lib/llm/src/parallel.rs`), extra cores woken via PSCI (`kernel/src/smp.rs`). Ainos: 3.7 → ~60 tokens/s (4 cores); Mac: 5.6 → ~80
-- [ ] Self-building OS: interpreter (Python subset), builder, program store, brain, autostart (see discussion; design doc to write)
+- [x] 7. Make it fast: NEON + SDOT (`lib/llm/src/simd.rs`), worker pool (`lib/llm/src/parallel.rs`), extra cores woken via PSCI (`kernel/src/smp.rs`). SeedOS: 3.7 → ~60 tokens/s (4 cores); Mac: 5.6 → ~80
+## Phase 4 — SeedOS builds itself (see `docs/self-building.md`)
+- [x] Milestone 1: "make me a calculator" → written, checked, approved, saved in /apps, runs after reboot
+  - `lib/script` (SeedOS Python interpreter), `lib/fat32`, `kernel/src/virtio.rs` (data disk), `lib/brain` (builder + router), `kernel/src/{shell,ai,apps}.rs`
+- [ ] Milestone 2: two-panel file manager — Qwen2.5-Coder 1.5B + 8K context; screen/keys/files API checked against `requires`
+- [ ] Milestone 3: change programs — new version + history + undo
+- [ ] Milestone 4: autostart — /system/settings, boot into a program
 - [ ] Multi-turn chat (remember earlier questions)
 - [ ] HOOKS with the brain (AEX 0.5)

@@ -2,7 +2,7 @@
 //! from the serial port.
 //!
 //! The screen part draws every character itself, pixel by pixel, using the
-//! Ainos font from `gfx` — no firmware involved.
+//! SeedOS font from `gfx` — no firmware involved.
 
 use crate::timer;
 use crate::uart::Uart;
@@ -82,9 +82,11 @@ impl ScreenConsole {
 pub struct Console {
     uart: Uart,
     screen: Option<ScreenConsole>,
+    /// A key read while checking for Ctrl-C, kept for the next read.
+    pending: Cell<Option<u8>>,
 }
 
-/// The one console. Ainos runs on one CPU core with interrupts off, so
+/// The one console. SeedOS runs on one CPU core with interrupts off, so
 /// nothing can access it concurrently.
 struct Global(UnsafeCell<Option<Console>>);
 unsafe impl Sync for Global {}
@@ -105,7 +107,7 @@ pub fn make_screen(info: &BootInfo) -> Option<Screen> {
 /// Start the console on the serial port only. The screen is left alone, so
 /// the splash stays visible until `attach_screen`.
 pub fn init(info: &BootInfo) {
-    unsafe { *CONSOLE.0.get() = Some(Console { uart: Uart::new(info.uart_base as usize), screen: None }) };
+    unsafe { *CONSOLE.0.get() = Some(Console { uart: Uart::new(info.uart_base as usize), screen: None, pending: Cell::new(None) }) };
 }
 
 /// From now on, also show the console on the screen (clears the splash).
@@ -173,6 +175,9 @@ pub fn clear() {
 /// Wait for one byte from the serial port, idling the CPU in between.
 fn read_byte() -> u8 {
     let c = console().expect("console not initialized");
+    if let Some(b) = c.pending.take() {
+        return b;
+    }
     loop {
         if let Some(b) = c.uart.try_read() {
             return b;
@@ -181,14 +186,35 @@ fn read_byte() -> u8 {
     }
 }
 
-/// Read a line with echo and Backspace. Returns the text typed.
-pub fn read_line(buf: &mut [u8]) -> &str {
+/// Ctrl-C is byte 3 on a terminal.
+const CTRL_C: u8 = 3;
+
+/// Has Ctrl-C been pressed? (Used by running programs; other keys are kept.)
+pub fn interrupt_requested() -> bool {
+    let Some(c) = console() else { return false };
+    match c.uart.try_read() {
+        Some(CTRL_C) => true,
+        Some(b) => {
+            c.pending.set(Some(b));
+            false
+        }
+        None => false,
+    }
+}
+
+/// Read a line with echo and Backspace. Returns the text typed, or None if
+/// the user pressed Ctrl-C.
+pub fn read_line(buf: &mut [u8]) -> Option<&str> {
     let mut len = 0;
     loop {
         match read_byte() {
             b'\r' | b'\n' => {
                 print("\n");
                 break;
+            }
+            CTRL_C => {
+                print("^C\n");
+                return None;
             }
             0x08 | 0x7F => {
                 if len > 0 {
@@ -204,5 +230,19 @@ pub fn read_line(buf: &mut [u8]) -> &str {
             _ => {}
         }
     }
-    core::str::from_utf8(&buf[..len]).unwrap_or("")
+    Some(core::str::from_utf8(&buf[..len]).unwrap_or(""))
+}
+
+/// Ask a yes/no question; Enter alone means `default`.
+pub fn confirm(question: &str, default: bool) -> bool {
+    print_fmt(format_args!("{question} [{}] ", if default { "Y/n" } else { "y/N" }));
+    let mut buf = [0u8; 16];
+    match read_line(&mut buf) {
+        None => false,
+        Some(answer) => match answer.trim().chars().next() {
+            Some('y' | 'Y') => true,
+            Some('n' | 'N') => false,
+            _ => default,
+        },
+    }
 }

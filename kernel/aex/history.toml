@@ -26,3 +26,13 @@ prompts = [
   "after that, implement multiple cores support for speed",
 ]
 summary = "NEON + SDOT 8-bit dot products (inputs quantized to Q8 blocks), extra CPU cores started via PSCI and used as an LLM worker pool, alignment check off. Qwen2.5-Coder-0.5B: 3.7 -> ~60 tokens/s with 4 cores."
+
+[[history]]
+version = "0.4.0"
+parent  = "0.3.0"
+prompts = [
+  "i want to be able to ask ai to write and save calculator as a very first step",
+  "the os should be able to write itself ... it should have memory of what it built",
+  "lets for now skip byte code and dlls and proceed with executing the rest",
+]
+summary = "Self-building milestone 1: SeedOS Python interpreter, data disk (virtio + FAT32), programs as AEX files in /apps, builder (write, check, fix, approve, save), router for plain-language requests, Ctrl-C."

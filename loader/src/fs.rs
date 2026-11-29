@@ -1,7 +1,7 @@
-//! Reading files from the disk Ainos booted from.
+//! Reading files from the disk SeedOS booted from.
 //!
 //! The firmware already understands the FAT file system, so we just ask it:
-//!   1. Loaded Image service → which disk (handle) did Ainos come from?
+//!   1. Loaded Image service → which disk (handle) did SeedOS come from?
 //!   2. Simple File System service on that disk → open the top folder.
 //!   3. File service → list the folder, open files, read them.
 
@@ -28,7 +28,7 @@ pub struct DirEntry {
 type InfoBuffer = [u64; 128];
 
 impl FileSystem {
-    /// Open the file system of the disk Ainos was loaded from.
+    /// Open the file system of the disk SeedOS was loaded from.
     ///
     /// Safety: `image` and `boot` must be the values UEFI gave to `efi_main`.
     pub unsafe fn from_boot_disk(image: Handle, boot: *mut BootServices) -> Result<FileSystem, &'static str> {

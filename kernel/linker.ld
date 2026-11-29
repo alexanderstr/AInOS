@@ -1,5 +1,5 @@
 /*
- * Memory layout of the Ainos kernel.
+ * Memory layout of the SeedOS kernel.
  *
  * The kernel lives at a fixed address: 0x4800_0000 (128 MB into the QEMU
  * machine's RAM, which starts at 0x4000_0000). The loader puts it there.
