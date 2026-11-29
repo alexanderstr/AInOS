@@ -28,6 +28,7 @@ macro_rules! say {
 mod ai;
 mod apps;
 mod canvas;
+mod claude_api;
 mod clock;
 mod console;
 mod desktop;

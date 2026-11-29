@@ -12,6 +12,7 @@ script = { path = "../lib/script" }
 brain = { path = "../lib/brain" }
 gfx = { path = "../lib/gfx" }
 llm = { path = "../lib/llm" }
+claude = { path = "../lib/claude" }
 smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp", "socket-dhcpv4", "socket-dns"] }
 rustls = { version = "0.23", default-features = false, features = ["tls12"] }
 rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["alloc", "tls12"] }

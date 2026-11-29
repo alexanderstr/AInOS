@@ -1,0 +1,9 @@
+[package]
+name = "claude"
+version = "0.1.0"
+edition = "2024"
+description = "Talk to Claude (Anthropic's Messages API) without an operating system: builds the request, reads the streamed answer"
+
+# No dependencies: the JSON and HTTP handling are written here, small and
+# testable on the Mac. The kernel supplies the encrypted connection (tls.rs).
+[dependencies]
