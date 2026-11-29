@@ -6,9 +6,10 @@
 **Boot chain:** UEFI → `loader` (UEFI program, splash screen) → `kernel.aex` (our own format, UEFI gone)
 **Model target:** Qwen2.5-Coder-1.5B-Instruct, Q8 (~1.8 GB RAM; VM gets 3 GB)
 
-**Test model (in `models/`, not in git):**
-- `stories15M.bin` (58 MB): https://huggingface.co/karpathy/tinyllamas/resolve/main/stories15M.bin
-- `tokenizer.bin` (424 KB): https://raw.githubusercontent.com/karpathy/llama2.c/master/tokenizer.bin
+**Model files (in `models/`, not in git):**
+- `qwen2.5-coder-0.5b-instruct-q8_0.gguf` (676 MB, the coding assistant): https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-0.5b-instruct-q8_0.gguf
+- `stories15M.bin` (58 MB, fallback): https://huggingface.co/karpathy/tinyllamas/resolve/main/stories15M.bin
+- `tokenizer.bin` (424 KB, for the fallback): https://raw.githubusercontent.com/karpathy/llama2.c/master/tokenizer.bin
 
 **Run it:** `./run.sh` (window shows the screen; type in the terminal) or `./run.sh --serial`
 
@@ -22,6 +23,7 @@
 | `lib/gfx` | pixel drawing + the Ainos font |
 | `lib/llm` | LLM engine (Rust port of llama2.c) |
 | `tools/aex-pack` | Mac tool: compiled kernel → `.aex` |
+| `tools/mkdisk` | Mac tool: folder → FAT32 disk image |
 | `disk/` | files that appear on Ainos's disk |
 
 ## Phase 1 — Boots and talks (done in UEFI)
@@ -43,6 +45,10 @@
 - [ ] Interrupts + timer, page tables (MMU), isolation, multi-core
 
 ## Phase 3 — Real coding model
-- [ ] 6. Chat with Qwen2.5-Coder-0.5B, then 1.5B (GGUF, Q8, Qwen tokenizer, chat template)
-- [ ] 7. Make it fast (NEON SIMD; the bare-metal kernel runs at ~77 tokens/s vs ~100 under UEFI — investigate)
+- [x] 6a. Qwen2.5-Coder-0.5B in Ainos: GGUF reader, Q8_0 math, Qwen2 network, byte-level BPE tokenizer, chat format; system prompt read during boot splash. ~3.7 tokens/s in Ainos, ~5 on the Mac
+- [x] 6b. Own FAT32 disk-image builder (`tools/mkdisk`) — models no longer fit QEMU's folder disk
+- [ ] 6c. Qwen2.5-Coder-1.5B (~1.65 GB; needs more VM memory headroom and speed first)
+- [x] 7. Make it fast: NEON + SDOT (`lib/llm/src/simd.rs`), worker pool (`lib/llm/src/parallel.rs`), extra cores woken via PSCI (`kernel/src/smp.rs`). Ainos: 3.7 → ~60 tokens/s (4 cores); Mac: 5.6 → ~80
+- [ ] Self-building OS: interpreter (Python subset), builder, program store, brain, autostart (see discussion; design doc to write)
+- [ ] Multi-turn chat (remember earlier questions)
 - [ ] HOOKS with the brain (AEX 0.5)

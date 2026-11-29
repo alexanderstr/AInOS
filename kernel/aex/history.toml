@@ -8,3 +8,21 @@ prompts = [
   "go ahead and execute decisions made",
 ]
 summary = "First kernel: runs after ExitBootServices; serial + screen console, bump heap, exception handler, shell with ai."
+
+[[history]]
+version = "0.2.0"
+parent  = "0.1.0"
+prompts = [
+  "can we load llm not on the first ai request but on load screen?",
+  "lets implement step one and walk me through step by step changes",
+]
+summary = "Language model starts during the boot splash. Qwen2.5-Coder (GGUF, Q8_0) as the built-in chat model; system prompt is processed once at boot; story model is the fallback."
+
+[[history]]
+version = "0.3.0"
+parent  = "0.2.0"
+prompts = [
+  "lets implement neon support now and we will get back to the program save and execution",
+  "after that, implement multiple cores support for speed",
+]
+summary = "NEON + SDOT 8-bit dot products (inputs quantized to Q8 blocks), extra CPU cores started via PSCI and used as an LLM worker pool, alignment check off. Qwen2.5-Coder-0.5B: 3.7 -> ~60 tokens/s with 4 cores."

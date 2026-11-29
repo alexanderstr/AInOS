@@ -256,8 +256,9 @@ fn matmul(out: &mut [f32], x: &[f32], w: &[f32], n: usize, d: usize) {
     }
 }
 
+/// Dot product, using NEON (see simd.rs).
 fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    crate::simd::dot_f32(a, b)
 }
 
 /// Scale a vector to a standard size, then by learned per-element weights.

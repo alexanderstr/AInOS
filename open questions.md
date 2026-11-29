@@ -6,7 +6,7 @@
 
 ## Kernel
 - Device addresses (serial port at 0x0900_0000) are hard-coded for QEMU's `virt` machine. Read them from the device tree instead?
-- The bare-metal kernel generates ~77 tokens/s vs ~100 under UEFI. Why? (cache/MMU settings left by firmware? `strict-align` on the aarch64-unknown-none target?)
+- Speed gap bare-metal vs UEFI was `strict-align` (solved: kernel builds with `-C target-feature=-strict-align` and clears SCTLR_EL1.A). Rust warns that flag may become an error in a future release; fallback: load weight blocks with explicit `ld1` asm, or a custom target spec.
 
 ## AEX
 - Manifest syntax: TOML for now. Revisit if machine processing gets awkward.

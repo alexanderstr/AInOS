@@ -10,3 +10,8 @@ Build the Ainos kernel: the first code that runs after UEFI is gone.
   show memory, and talk to the built-in language model with `ai`.
 - Keep it small, readable and well commented; a human must be able to
   follow every part.
+- The built-in language model is a coding assistant (a .gguf chat model,
+  e.g. Qwen2.5-Coder). It is started during the boot splash, so `ai`
+  answers right away; the story model is only a fallback.
+- Use the hardware well: NEON vector instructions for the model's math, and
+  every CPU core (started by the kernel itself) as workers for the model.

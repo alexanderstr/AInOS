@@ -3,5 +3,8 @@
 target = "aarch64-unknown-none"
 
 [target.aarch64-unknown-none]
-# Fixed addresses (no relocation): v0.1 of AEX loads the kernel at a fixed address.
-rustflags = ["-C", "relocation-model=static"]
+# - Fixed addresses (no relocation): v0.1 of AEX loads the kernel at a fixed address.
+# - No "strict-align": allow reading memory at any address (the kernel turns the
+#   CPU's alignment check off at boot). Without this, NEON loads of the LLM's
+#   34-byte weight blocks become 16 single-byte loads — about 6× slower.
+rustflags = ["-C", "relocation-model=static", "-C", "target-feature=-strict-align"]

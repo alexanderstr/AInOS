@@ -14,10 +14,11 @@ ExitBootServices, and jumps to `_start` with the BootInfo address in x0.
 | heap.rs | bump allocator over the largest free memory region |
 | exceptions.rs | vector table + crash report |
 | timer.rs | ARM generic timer: time, idle events |
+| smp.rs | wakes the other CPU cores (PSCI) and runs them as LLM workers |
 
 ## Shell commands
 ai, ls, cat, inspect, mem, clear, crash, echo, help.
 
 ## Limits (v0.1)
-Single core, interrupts off, memory is only freed for the latest allocation,
+Extra cores only run LLM work, interrupts off, memory is only freed for the latest allocation,
 input only from the serial port, device addresses fixed for QEMU's `virt` machine.

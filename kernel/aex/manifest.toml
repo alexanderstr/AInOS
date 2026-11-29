@@ -1,8 +1,8 @@
 name     = "ainos.kernel"
 kind     = "kernel"
-version  = "0.1.0"
+version  = "0.3.0"
 arch     = "aarch64"
-summary  = "Ainos core kernel: owns the machine after UEFI exits; console, memory, built-in LLM."
+summary  = "Ainos core kernel: owns the machine after UEFI exits; console, memory, built-in coding LLM (Qwen2.5-Coder, GGUF)."
 
 provides = [
   "console.print(text: str)",
@@ -19,5 +19,5 @@ requires = [
 [origin]
 built_by = "Claude Opus 5.5, with human approval"
 built_at = "2026-11-28"
-parent   = "none (first kernel)"
+parent   = "ainos.kernel 0.2.0"
 approved = true

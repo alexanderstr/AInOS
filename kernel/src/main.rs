@@ -21,6 +21,7 @@ macro_rules! say {
 mod console;
 mod exceptions;
 mod heap;
+mod smp;
 mod timer;
 mod uart;
 
@@ -29,11 +30,14 @@ use alloc::string::String;
 use bootinfo::{BootInfo, memory_kind};
 use core::arch::global_asm;
 use core::panic::PanicInfo;
-use llm::{Sampler, Tokenizer, Transformer};
+use llm::{BpeTokenizer, ChatSession, Gguf, Qwen, Sampler, Tokenizer, Transformer};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const MODEL_FILE: &str = "stories15M.bin";
-const TOKENIZER_FILE: &str = "tokenizer.bin";
+/// Fallback story model (used when no .gguf chat model is on the disk).
+const STORY_MODEL_FILE: &str = "stories15M.bin";
+const STORY_TOKENIZER_FILE: &str = "tokenizer.bin";
+/// Longest answer, in tokens.
+const MAX_ANSWER_TOKENS: usize = 512;
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -68,6 +72,7 @@ _start:
 #[unsafe(no_mangle)]
 extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     let info: &'static BootInfo = unsafe { &*info };
+    allow_unaligned_access();
     exceptions::install();
     if info.magic != bootinfo::MAGIC {
         halt(); // not started by our loader; no way to print safely
@@ -75,6 +80,12 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     let heap_size = heap::init(info);
     timer::enable_event_stream();
     console::init(info); // serial only for now; the splash stays on screen
+
+    if !smp::has_dotprod() {
+        panic!("this CPU lacks the 8-bit dot product instruction (ARMv8.4 dotprod) the LLM needs");
+    }
+    // Wake the other CPU cores; they join the LLM worker pool.
+    let cores = smp::start_cores() + 1;
 
     // Finish the boot splash: start the language model while it's visible.
     let model = start_model(info);
@@ -85,11 +96,16 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Some((w, h, cols, rows)) => say!("Screen: {w}x{h} pixels, {cols}x{rows} characters."),
         None => say!("Screen: none (serial only)."),
     }
-    say!("Memory: {} MB heap. Files: {} preloaded.", heap_size >> 20, info.files().len());
+    say!("Memory: {} MB heap. Files: {} preloaded. CPU cores: {cores}.", heap_size >> 20, info.files().len());
     match &model {
-        Ok(m) => {
-            let c = m.transformer.config;
-            say!("Language model: ready ({MODEL_FILE}: {} layers, width {}, {} tokens).", c.n_layers, c.dim, c.vocab_size);
+        Ok(Brain::Coder { file, model, .. }) => {
+            let c = model.config;
+            say!("Language model: {file}");
+            say!("  chat model, {} layers, width {}, {} tokens, context {}.", c.n_layers, c.dim, c.vocab_size, c.seq_len);
+        }
+        Ok(Brain::Stories { transformer, .. }) => {
+            let c = transformer.config;
+            say!("Language model: {STORY_MODEL_FILE} (story model, {} layers, width {}).", c.n_layers, c.dim);
         }
         Err(e) => say!("Language model: not available ({e})."),
     }
@@ -103,7 +119,8 @@ const SPLASH_HOLD_SECONDS: f64 = 0.8;
 
 /// Turn the preloaded model files into a ready-to-run model, while the
 /// splash screen shows progress. (The loader filled the bar to 90%.)
-fn start_model(info: &BootInfo) -> Result<Model, &'static str> {
+/// Prefers a .gguf chat model; falls back to the story model.
+fn start_model(info: &'static BootInfo) -> Result<Brain, &'static str> {
     let splash = console::make_screen(info);
     let show = |status: &str, progress: f32| {
         if let Some(s) = &splash {
@@ -113,19 +130,35 @@ fn start_model(info: &BootInfo) -> Result<Model, &'static str> {
     };
 
     say!("Starting language model...");
-    show("Starting language model", 0.92);
+    show("Starting language model", 0.91);
     let start = timer::ticks();
 
-    let model = (|| {
-        let model = info.file(MODEL_FILE).ok_or("model file not preloaded")?;
-        let tokenizer = info.file(TOKENIZER_FILE).ok_or("tokenizer file not preloaded")?;
-        let transformer = Transformer::from_bytes(model.data())?;
-        show("Starting language model", 0.97);
-        let tokenizer = Tokenizer::from_bytes(tokenizer.data(), transformer.config.vocab_size)?;
-        Ok(Model { transformer, tokenizer })
-    })();
+    let gguf_file = info.files().iter().find(|f| f.name().to_ascii_lowercase().ends_with(".gguf"));
+    let model = match gguf_file {
+        Some(file) => (|| {
+            let gguf = Gguf::parse(file.data())?;
+            let tokenizer = BpeTokenizer::from_gguf(&gguf)?;
+            let mut model = Qwen::from_gguf(&gguf)?;
+            model.use_pool(&smp::POOL); // share the work with the other cores
+            show("Starting language model", 0.93);
+            // The system prompt is the same for every question: read it now.
+            say!("Reading the system prompt...");
+            let session = ChatSession::new(&mut model, &tokenizer, llm::DEFAULT_SYSTEM_PROMPT, |done, total| {
+                show("Reading system prompt", 0.93 + 0.07 * done as f32 / total as f32);
+            });
+            Ok(Brain::Coder { file: file.name(), model, tokenizer, session })
+        })(),
+        None => (|| {
+            let model = info.file(STORY_MODEL_FILE).ok_or("no model file preloaded")?;
+            let tokenizer = info.file(STORY_TOKENIZER_FILE).ok_or("tokenizer file not preloaded")?;
+            let transformer = Transformer::from_bytes(model.data())?;
+            show("Starting language model", 0.97);
+            let tokenizer = Tokenizer::from_bytes(tokenizer.data(), transformer.config.vocab_size)?;
+            Ok(Brain::Stories { transformer, tokenizer })
+        })(),
+    };
 
-    say!("Language model started in {:.2}s.", timer::seconds_since(start));
+    say!("Language model started in {:.1}s.", timer::seconds_since(start));
     show(if model.is_ok() { "Ready" } else { "Language model not available" }, 1.0);
     if splash.is_some() {
         let hold = timer::ticks();
@@ -140,12 +173,15 @@ fn start_model(info: &BootInfo) -> Result<Model, &'static str> {
 // Shell
 // ---------------------------------------------------------------------------
 
-struct Model {
-    transformer: Transformer,
-    tokenizer: Tokenizer,
+/// The built-in language model ("the brain").
+enum Brain {
+    /// A chat model from a .gguf file (e.g. Qwen2.5-Coder): answers questions.
+    Coder { file: &'static str, model: Qwen<'static>, tokenizer: BpeTokenizer<'static>, session: ChatSession },
+    /// The tiny story model: continues your text.
+    Stories { transformer: Transformer, tokenizer: Tokenizer },
 }
 
-fn shell(info: &BootInfo, mut model: Result<Model, &'static str>) -> ! {
+fn shell(info: &BootInfo, mut model: Result<Brain, &'static str>) -> ! {
     let mut line = [0u8; 256];
     loop {
         console::print("ainos> ");
@@ -170,7 +206,7 @@ fn shell(info: &BootInfo, mut model: Result<Model, &'static str>) -> ! {
 
 fn help() {
     say!("Commands:");
-    say!("  ai <text>       let the language model continue your text");
+    say!("  ai <question>   ask the built-in language model (e.g. ai write a sort function in C)");
     say!("  ls              list preloaded files");
     say!("  cat <file>      show a text file");
     say!("  inspect <file>  show an AEX program's header, sections, manifest and intent");
@@ -240,29 +276,65 @@ fn mem(info: &BootInfo) {
     say!("Heap: {:.1} MB used of {:.1} MB (starts at {start:#x})", used as f64 / 1_048_576.0, total as f64 / 1_048_576.0);
 }
 
-fn ai(model: &mut Result<Model, &'static str>, prompt: &str) {
-    let model = match model {
-        Ok(m) => m,
+fn ai(brain: &mut Result<Brain, &'static str>, prompt: &str) {
+    let brain = match brain {
+        Ok(b) => b,
         Err(e) => return say!("ai: language model not available ({e})"),
     };
+    if prompt.is_empty() {
+        return say!("usage: ai <question>   e.g.  ai write a C function that reverses a string");
+    }
 
-    let mut sampler = Sampler::new(1.0, 0.9, timer::ticks());
-    let start = timer::ticks();
-    let tokens = llm::generate(&mut model.transformer, &model.tokenizer, &mut sampler, prompt, 256, |piece| {
-        if let [b] = piece {
-            if !(b.is_ascii_graphic() || b.is_ascii_whitespace()) {
-                return;
-            }
+    match brain {
+        Brain::Coder { model, tokenizer, session, .. } => {
+            // Qwen's recommended settings for code: temperature 0.7, top-p 0.8.
+            let mut sampler = Sampler::new(0.7, 0.8, timer::ticks());
+            let start = timer::ticks();
+            let mut first: Option<u64> = None;
+            let (asked, answered) = session.ask(model, tokenizer, &mut sampler, prompt, MAX_ANSWER_TOKENS, |piece| {
+                first.get_or_insert_with(timer::ticks);
+                console::print_bytes(piece);
+            });
+            let total = timer::seconds_since(start);
+            let reading = first.map_or(total, |t| (t - start) as f64 / timer::ticks_per_second() as f64);
+            say!(
+                "\n\n(read {asked} tokens in {reading:.1}s, wrote {answered} tokens in {:.1}s = {:.1} tokens/s)",
+                total - reading,
+                answered as f64 / (total - reading)
+            );
         }
-        console::print_bytes(piece);
-    });
-    let secs = timer::seconds_since(start);
-    say!("\n\n({tokens} tokens in {secs:.1}s = {:.0} tokens/s)", tokens as f64 / secs);
+        Brain::Stories { transformer, tokenizer } => {
+            let mut sampler = Sampler::new(1.0, 0.9, timer::ticks());
+            let start = timer::ticks();
+            let tokens = llm::generate(transformer, tokenizer, &mut sampler, prompt, 256, |piece| {
+                if let [b] = piece {
+                    if !(b.is_ascii_graphic() || b.is_ascii_whitespace()) {
+                        return;
+                    }
+                }
+                console::print_bytes(piece);
+            });
+            let secs = timer::seconds_since(start);
+            say!("\n\n({tokens} tokens in {secs:.1}s = {:.0} tokens/s)", tokens as f64 / secs);
+        }
+    }
 }
 
 fn crash() {
     say!("Reading from address 0xdead00000000, which doesn't exist...");
     unsafe { core::ptr::read_volatile(0xdead_0000_0000 as *const u64) };
+}
+
+/// Turn off the CPU's alignment check (bit A of SCTLR_EL1), so data can be
+/// read at any address. The kernel is built for this (see .cargo/config.toml);
+/// the other cores copy this setting when they start.
+fn allow_unaligned_access() {
+    unsafe {
+        let mut sctlr: u64;
+        core::arch::asm!("mrs {}, sctlr_el1", out(reg) sctlr);
+        sctlr &= !(1 << 1);
+        core::arch::asm!("msr sctlr_el1, {}", "isb", in(reg) sctlr);
+    }
 }
 
 fn halt() -> ! {

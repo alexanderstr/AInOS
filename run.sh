@@ -12,8 +12,9 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 ESP=build/esp
 mkdir -p "$ESP/EFI/BOOT"
 
-echo "== Building aex-pack (Mac tool)"
+echo "== Building Mac tools (aex-pack, mkdisk)"
 (cd tools/aex-pack && cargo build --release -q)
+(cd tools/mkdisk && cargo build --release -q)
 
 echo "== Building kernel"
 (cd kernel && cargo build --release -q)
@@ -33,14 +34,19 @@ cp loader/target/aarch64-unknown-uefi/release/loader.efi "$ESP/EFI/BOOT/BOOTAA64
 
 # Everything else on the disk: files from disk/, plus the model files.
 cp disk/* "$ESP/"
-cp models/*.bin "$ESP/" 2>/dev/null || echo "Note: no model files in models/ (see next steps.md)"
+cp models/*.bin models/*.gguf "$ESP/" 2>/dev/null || echo "Note: some model files are missing in models/ (see next steps.md)"
+
+# Turn the folder into a real FAT32 disk image (QEMU's folder-as-disk
+# shortcut stops at ~500 MB; the models are bigger).
+tools/mkdisk/target/release/mkdisk "$ESP" build/disk.img
 
 FIRMWARE="$(brew --prefix qemu)/share/qemu/edk2-aarch64-code.fd"
+# CPU cores for Ainos (the M1 has 4 fast "performance" cores): CPUS=2 ./run.sh
 COMMON="
-  -machine virt -accel hvf -cpu host -m 3G
+  -machine virt -accel hvf -cpu host -m 3G -smp ${CPUS:-4}
   -drive if=pflash,format=raw,readonly=on,file=$FIRMWARE
-  -drive if=none,id=esp,format=raw,file=fat:rw:$ESP
-  -device virtio-blk-pci,drive=esp
+  -drive if=none,id=disk,format=raw,file=build/disk.img
+  -device virtio-blk-pci,drive=disk
 "
 
 echo "== Booting"
