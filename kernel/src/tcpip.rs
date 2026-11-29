@@ -277,26 +277,26 @@ pub fn ping(to: Ipv4Address, seq: u16, timeout: f64) -> Result<f64, String> {
 }
 
 // ---------------------------------------------------------------------------
-// TCP: a reliable two-way connection (what the web, and later HTTPS, run on)
+// TCP: a reliable two-way connection (what the web and HTTPS run on)
 // ---------------------------------------------------------------------------
 
-/// Plain HTTP GET (no encryption yet — that's step 4). Calls `on_data` with
-/// each piece of the answer as it arrives. Returns the total bytes received.
-pub fn http_get(host: &str, path: &str, mut on_data: impl FnMut(&[u8])) -> Result<usize, String> {
-    let ip = resolve(host)?;
-    let s = stack()?;
-    let socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; 65536]), tcp::SocketBuffer::new(vec![0; 4096]));
-    let handle = s.sockets.add(socket);
-    let port = s.port();
-    let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: SeedOS\r\nConnection: close\r\n\r\n");
+/// One open TCP connection. Closed (and its socket freed) when dropped.
+pub struct Tcp {
+    handle: SocketHandle,
+}
 
-    let result = (|| {
+impl Tcp {
+    /// Connect to `ip:port` and wait for the TCP handshake.
+    pub fn connect(ip: Ipv4Address, port: u16) -> Result<Tcp, String> {
         let s = stack()?;
+        let socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; 65536]), tcp::SocketBuffer::new(vec![0; 16384]));
+        let handle = s.sockets.add(socket);
+        let conn = Tcp { handle }; // from here on, dropping it cleans up
+        let local = s.port();
         s.sockets
             .get_mut::<tcp::Socket>(handle)
-            .connect(s.iface.context(), (IpAddress::Ipv4(ip), 80), port)
+            .connect(s.iface.context(), (IpAddress::Ipv4(ip), port), local)
             .map_err(|e| format!("{e}"))?;
-        // 1. Wait until connected (the TCP "handshake").
         run_until(10.0, |s| {
             let t = s.sockets.get_mut::<tcp::Socket>(handle);
             if t.may_send() {
@@ -307,30 +307,66 @@ pub fn http_get(host: &str, path: &str, mut on_data: impl FnMut(&[u8])) -> Resul
                 None
             }
         })??;
-        // 2. Send the request.
-        let s = stack()?;
-        s.sockets.get_mut::<tcp::Socket>(handle).send_slice(request.as_bytes()).map_err(|e| format!("{e}"))?;
-        // 3. Read the answer until the server closes the connection.
-        let mut total = 0;
-        let mut chunk = [0u8; 4096];
-        run_until(30.0, |s| {
-            let t = s.sockets.get_mut::<tcp::Socket>(handle);
-            while t.can_recv() {
-                match t.recv_slice(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        total += n;
-                        on_data(&chunk[..n]);
-                    }
+        Ok(conn)
+    }
+
+    /// Send all of `data` (waiting while the send buffer is full).
+    pub fn send(&self, mut data: &[u8]) -> Result<(), String> {
+        while !data.is_empty() {
+            data = run_until(30.0, |s| {
+                let t = s.sockets.get_mut::<tcp::Socket>(self.handle);
+                if !t.may_send() {
+                    return Some(Err(String::from("connection closed")));
                 }
+                match t.send_slice(data) {
+                    Ok(0) => None, // buffer full: poll and try again
+                    Ok(n) => Some(Ok(&data[n..])),
+                    Err(e) => Some(Err(format!("{e}"))),
+                }
+            })??;
+        }
+        Ok(())
+    }
+
+    /// Wait for data and read it into `buf`. Ok(0) means the other side has
+    /// closed the connection (everything has been read).
+    pub fn recv(&self, buf: &mut [u8], seconds: f64) -> Result<usize, String> {
+        run_until(seconds, |s| {
+            let t = s.sockets.get_mut::<tcp::Socket>(self.handle);
+            if t.can_recv() {
+                return Some(t.recv_slice(buf).map_err(|e| format!("{e}")));
             }
-            if !t.may_recv() { Some(()) } else { None }
-        })?;
-        Ok(total)
-    })();
-    let s = stack()?;
-    s.sockets.get_mut::<tcp::Socket>(handle).abort();
-    s.poll();
-    s.sockets.remove(handle);
-    result
+            if !t.may_recv() { Some(Ok(0)) } else { None }
+        })?
+    }
+}
+
+impl Drop for Tcp {
+    fn drop(&mut self) {
+        if let Ok(s) = stack() {
+            s.sockets.get_mut::<tcp::Socket>(self.handle).abort();
+            s.poll(); // send the "reset" so the other side stops sending
+            s.sockets.remove(self.handle);
+        }
+    }
+}
+
+/// Plain HTTP GET (not encrypted — see tls.rs for HTTPS). Calls `on_data`
+/// with each piece of the answer as it arrives. Returns the total bytes.
+pub fn http_get(host: &str, path: &str, mut on_data: impl FnMut(&[u8])) -> Result<usize, String> {
+    let ip = resolve(host)?;
+    let tcp = Tcp::connect(ip, 80)?;
+    let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: SeedOS\r\nConnection: close\r\n\r\n");
+    tcp.send(request.as_bytes())?;
+    let mut total = 0;
+    let mut chunk = [0u8; 4096];
+    loop {
+        match tcp.recv(&mut chunk, 30.0)? {
+            0 => return Ok(total),
+            n => {
+                total += n;
+                on_data(&chunk[..n]);
+            }
+        }
+    }
 }

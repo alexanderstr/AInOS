@@ -35,6 +35,7 @@ mod shell;
 mod smp;
 mod storage;
 mod tcpip;
+mod tls;
 mod timer;
 mod uart;
 mod virtio;

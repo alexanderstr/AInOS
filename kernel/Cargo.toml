@@ -13,6 +13,10 @@ brain = { path = "../lib/brain" }
 gfx = { path = "../lib/gfx" }
 llm = { path = "../lib/llm" }
 smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp", "socket-dhcpv4", "socket-dns"] }
+rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["alloc", "tls12"] }
+webpki-roots = { version = "1", default-features = false }
+getrandom = { version = "0.4", default-features = false }
 
 [profile.dev]
 panic = "abort"

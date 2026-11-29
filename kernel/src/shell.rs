@@ -2,7 +2,7 @@
 //! hand it to the AI as a plain-language request.
 
 use crate::ai::{self, Brain};
-use crate::{apps, clock, console, heap, net, rng, storage, tcpip};
+use crate::{apps, clock, console, heap, net, rng, storage, tcpip, tls};
 use aex::Aex;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -44,6 +44,7 @@ pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
             "ping" => ping(arg),
             "resolve" => resolve(arg),
             "http" => http(arg),
+            "https" => https(arg),
             "crash" => crash(),
             // A program's name runs it: "calculator"
             name if arg.is_empty() && storage::with(|d| Ok(d.exists(&apps::path_of(name)))).unwrap_or(false) => apps::run(name),
@@ -67,6 +68,7 @@ fn help() {
     say!("  date              the date and time (UTC)      random         random numbers from the Mac");
     say!("  net               network: address, packets    ping <host>    is it there? (4 pings)");
     say!("  resolve <name>    name → IP address (DNS)      http <host>[/path]  fetch a web page (plain HTTP)");
+    say!("  https <host>[/path]  fetch a web page over an encrypted, certificate-checked connection");
     say!("  clear             clear the screen             crash          test the crash handler");
     say!("In a program: type quit (or press Ctrl-C) to go back to seed>.");
 }
@@ -155,6 +157,48 @@ fn http(arg: &str) {
     match result {
         Ok(total) => say!("\n--- {total} bytes from {host} in {:.0} ms", crate::timer::seconds_since(start) * 1000.0),
         Err(e) => say!("\nhttp: {host}: {e}"),
+    }
+}
+
+/// https example.com/page — like http, but encrypted and certificate-checked.
+fn https(arg: &str) {
+    let url = arg.trim_start_matches("https://");
+    if url.is_empty() {
+        return say!("usage: https <host>[/path]   e.g. https api.anthropic.com");
+    }
+    let (host, path) = match url.find('/') {
+        Some(i) => (&url[..i], &url[i..]),
+        None => (url, "/"),
+    };
+    // "host:8443" picks another port (443 is the usual one for HTTPS).
+    let (host, port) = match host.split_once(':') {
+        Some((h, p)) => match p.parse() {
+            Ok(p) => (h, p),
+            Err(_) => return say!("https: bad port: {p}"),
+        },
+        None => (host, 443),
+    };
+    let start = crate::timer::ticks();
+    let mut shown = 0;
+    const SHOW: usize = 1200;
+    let result = tls::https_get(host, port, path, |data| {
+        if shown < SHOW {
+            let part = &data[..data.len().min(SHOW - shown)];
+            console::print(&String::from_utf8_lossy(part).replace('\r', ""));
+            shown += part.len();
+        }
+    });
+    if shown >= SHOW {
+        console::print("\n[...]");
+    }
+    match result {
+        Ok((info, total)) => say!(
+            "\n--- {total} bytes from {host} in {:.0} ms, encrypted: {} {}, certificate checked",
+            crate::timer::seconds_since(start) * 1000.0,
+            info.version,
+            info.cipher
+        ),
+        Err(e) => say!("\nhttps: {host}: {e}"),
     }
 }
 
