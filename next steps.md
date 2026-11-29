@@ -70,6 +70,6 @@ controls the OS (the existing router); apps run in the panel below.
 - [x] 1. Input in the QEMU window: virtio keyboard + virtio tablet (`kernel/src/input.rs`); loader picks the biggest screen mode up to 1280x800 (QEMU ramfb: 1024x768)
 - [x] 2. Drawing engine: back buffer, dirty-rectangle flush, clipping, mouse pointer (`kernel/src/canvas.rs`)
 - [x] 3. Rust graphic shell (`kernel/src/desktop.rs`): chat + input box, tabs (click / F1 / F2), app panel, focus (Tab / click), scrolling (wheel / PgUp / PgDn); one app at a time. Plain text console kept as fallback
-- [ ] 4. Several apps at once: one stack per app (coroutines) — input()/key waits switch back to the shell; chat usable while apps wait; router actions close / switch / list
+- [x] 4. Several apps at once (`kernel/src/tasks.rs`): one 2 MB stack per app; input(), sleep() and a 20 ms time slice switch back to the shell; chat usable while apps run; tab per app with x to close, F1..F9; `running`, `close <app>`, `switch to <app>`
 - [ ] 5. Graphic apps: `screen` module (clear, rect, text, line, key, click, wait), `requires = ["screen"]` — Milestone 2's file manager as the first one
 - [ ] 6. The shell's layout and behavior as an AEX program (`/system/shell.aex`), Rust shell as safe mode, automatic rollback, recovery key

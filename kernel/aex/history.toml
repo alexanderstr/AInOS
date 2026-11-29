@@ -56,3 +56,12 @@ prompts = [
   "go ahead and inplement phase 1, 2 and 3 and then give me a detaield report & walk through",
 ]
 summary = "Graphic shell: chat history + input box on top, tabs (Home / running app), app panel below; virtio keyboard + tablet (mouse) drivers; double-buffered drawing with clipping and a mouse pointer; loader picks the biggest screen mode up to 1280x800. One app at a time; the plain text console stays as fallback."
+
+[[history]]
+version = "0.7.0"
+parent  = "0.6.0"
+prompts = [
+  "can i close and switch programs using mouse?",
+  "implement step 4",
+]
+summary = "Several apps at once: each app is a task with its own 2 MB stack (cooperative switching: input(), sleep() and a 20 ms time slice hand control back). The chat stays usable while apps run; a tab per app with an x to close; F1..F9 to switch; chat commands running / close <app> / switch to <app>."

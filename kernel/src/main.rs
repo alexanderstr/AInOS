@@ -9,7 +9,8 @@
 //! plain-language requests) · apps.rs (running programs) · storage.rs +
 //! virtio.rs (data disk) · console.rs + uart.rs (text in/out) · smp.rs
 //! (CPU cores) · heap.rs · timer.rs · exceptions.rs · desktop.rs + canvas.rs
-//! (the graphic shell) · input.rs (keyboard and mouse in the QEMU window)
+//! (the graphic shell) · tasks.rs (apps running side by side) · input.rs
+//! (keyboard and mouse in the QEMU window)
 
 #![no_std]
 #![no_main]
@@ -38,6 +39,7 @@ mod rng;
 mod shell;
 mod smp;
 mod storage;
+mod tasks;
 mod tcpip;
 mod tls;
 mod timer;

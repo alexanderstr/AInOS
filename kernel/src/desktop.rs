@@ -7,7 +7,7 @@
 //! ├──────────────────────────────────────────┤
 //! │ > type here                              │  ← input box (Enter sends)
 //! ├──────────────────────────────────────────┤
-//! │ SeedOS  [ Home ] [ calc ]                │  ← tabs: click (or F1 / F2) to switch
+//! │ SeedOS  [ Home ] [ calc x ] [ notes x ]  │  ← tabs: click to switch, x closes
 //! ├──────────────────────────────────────────┤
 //! │ the current app (or Home: boot messages) │  ← app panel
 //! └──────────────────────────────────────────┘
@@ -15,19 +15,20 @@
 //!
 //! The rest of the kernel doesn't know about any of this: it still calls
 //! `console::print` and `console::read_line`. The console hands those to the
-//! desktop, which decides where text goes (`Target`): the chat, Home, or the
-//! running app's panel. `apps::run` switches the target to the app while a
-//! program runs, and back to the chat when it ends.
+//! desktop, which decides where text goes (`Target`): the chat, Home, or an
+//! app's panel.
 //!
-//! Keys from the QEMU window go to the focused part (chat or app); Tab or a
-//! mouse click moves the focus. Keys typed in the Mac terminal (serial
-//! console) always go to whoever is waiting for a line — handy for testing.
+//! Several apps run at once (tasks.rs). Each has a tab and its own panel.
+//! While the shell waits for you to type in the chat, it also runs the apps:
+//! an app that's computing gets turns, an app that's sleeping wakes up on
+//! time, and an app waiting for input gets the line you type in its panel.
 //!
-//! Version 1 runs one app at a time: while an app waits for input, the chat
-//! can't take requests yet (see "Phase 4" in next steps.md).
+//! Keys (from the QEMU window or the Mac terminal) go to the focused part:
+//! the chat or the app on screen. Tab or a mouse click moves the focus.
 
 use crate::canvas::{CHAR_H, CHAR_W, Canvas, Rect};
 use crate::input::{self, Event, key};
+use crate::tasks::{self, TaskId};
 use crate::{console, timer};
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -64,13 +65,13 @@ const MAX_LINES: usize = 2000; // scroll-back kept per panel
 pub enum Target {
     Chat,
     Home,
-    App,
+    App(TaskId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Home,
-    App,
+    App(TaskId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,21 +258,41 @@ fn look_alike(cp: u32) -> u8 {
     }
 }
 
+
 // ---------------------------------------------------------------------------
 // The desktop
 // ---------------------------------------------------------------------------
 
 struct AppTab {
+    id: TaskId,
     name: String,
     panel: TextPanel,
     running: bool,
+    /// The app is waiting for a line (its input() prompt is showing).
+    waiting: bool,
+    /// What you've typed in its panel so far (sent on Enter).
+    typed: Vec<u8>,
 }
 
-/// A key and where it came from (the Mac terminal or the QEMU window).
+/// What a click on the tab bar does.
 #[derive(Clone, Copy)]
-struct Key {
-    byte: u8,
-    serial: bool,
+enum TabHit {
+    Show(View),
+    Close(TaskId),
+}
+
+/// What one round of the input loop found.
+enum Step {
+    /// Nothing happened.
+    Idle,
+    /// Something was handled; keep going.
+    Handled,
+    /// The chat line is complete (None = Ctrl-C).
+    ChatLine(Option<usize>),
+    /// Give this line to an app (None = stop it) and let it run.
+    Deliver(TaskId, Option<String>),
+    /// Close this app's tab (stopping the app if it runs).
+    Close(TaskId),
 }
 
 pub struct Desktop {
@@ -281,18 +302,18 @@ pub struct Desktop {
     input_rect: Rect,
     input_text: Vec<u8>,
     tabs_rect: Rect,
-    tab_hits: Vec<(Rect, View)>,
+    tab_hits: Vec<(Rect, TabHit)>,
     app_frame: Rect,
     home: TextPanel,
-    app: Option<AppTab>,
+    apps: Vec<AppTab>,
     view: View,
     focus: Focus,
     output: Target,
-    /// Who is waiting for a line right now (None = SeedOS is busy).
-    reading: Option<Target>,
+    /// The shell is waiting for a chat line (false = SeedOS is busy).
+    shell_reading: bool,
     /// Keys that arrived while checking for Ctrl-C, kept for the next read.
-    pending: VecDeque<Key>,
-    /// A short message shown in the input box instead of the usual text.
+    pending: VecDeque<u8>,
+    /// A short message shown in the input box while SeedOS is busy.
     notice: Option<&'static str>,
 }
 
@@ -300,6 +321,8 @@ struct Global(UnsafeCell<Option<Desktop>>);
 unsafe impl Sync for Global {}
 static DESKTOP: Global = Global(UnsafeCell::new(None));
 
+/// The desktop. Callers never keep this across `tasks::run` (another task
+/// may use the desktop meanwhile), so every function fetches it fresh.
 fn desktop() -> Option<&'static mut Desktop> {
     unsafe { (*DESKTOP.0.get()).as_mut() }
 }
@@ -336,11 +359,11 @@ pub unsafe fn start(front: *mut u32, width: usize, height: usize, stride: usize,
         tab_hits: Vec::new(),
         app_frame,
         home: TextPanel::new(app_frame.inset(PAD)),
-        app: None,
+        apps: Vec::new(),
         view: View::Home,
         focus: Focus::Chat,
         output: Target::Home,
-        reading: None,
+        shell_reading: false,
         pending: VecDeque::new(),
         notice: Some("Starting..."),
     };
@@ -360,9 +383,9 @@ pub fn print(text: &[u8]) {
 /// Print text in a highlight color (notes from SeedOS itself).
 pub fn note(target: Target, text: &str) {
     let Some(d) = desktop() else { return };
-    d.panel_mut(target).color = C_NOTE;
+    d.set_color(target, C_NOTE);
     d.write(target, text.as_bytes());
-    d.panel_mut(target).color = C_TEXT;
+    d.set_color(target, C_TEXT);
     d.canvas.flush();
 }
 
@@ -376,54 +399,138 @@ pub fn set_output(target: Target) {
 pub fn clear() {
     let Some(d) = desktop() else { return };
     let target = d.output;
-    d.panel_mut(target).clear();
+    if let Some(p) = d.panel_mut(target) {
+        p.clear();
+    }
     d.redraw_target(target);
     d.canvas.flush();
 }
 
-/// A program starts: it gets a tab, the panel, the focus and the output.
-pub fn app_started(name: &str) {
+/// A program was started as task `id`: it gets a tab, the panel and the focus.
+pub fn app_started(id: TaskId, name: &str) {
     let Some(d) = desktop() else { return };
-    d.app = Some(AppTab { name: String::from(name), panel: TextPanel::new(d.app_frame.inset(PAD)), running: true });
-    d.view = View::App;
+    d.apps.push(AppTab { id, name: String::from(name), panel: TextPanel::new(d.app_frame.inset(PAD)), running: true, waiting: false, typed: Vec::new() });
+    d.view = View::App(id);
     d.focus = Focus::App;
-    d.output = Target::App;
     d.redraw_all();
 }
 
-/// The program ended: say so in its panel, give focus and output back to the chat.
-pub fn app_finished(message: &str) {
+/// Called by the app's task as it ends: say so in its panel and the chat.
+pub fn app_finished(id: TaskId, message: &str) {
     let Some(d) = desktop() else { return };
-    if let Some(app) = d.app.as_mut() {
-        app.running = false;
-        app.panel.color = C_DIM;
+    d.set_color(Target::App(id), C_DIM);
+    d.write(Target::App(id), message.as_bytes());
+    d.set_color(Target::App(id), C_TEXT);
+    let Some(app) = d.app_mut(id) else { return };
+    app.running = false;
+    app.waiting = false;
+    let name = app.name.clone();
+    if d.view == View::App(id) && d.focus == Focus::App {
+        d.focus = Focus::Chat;
     }
-    d.write(Target::App, message.as_bytes());
-    if let Some(app) = d.app.as_mut() {
-        app.panel.color = C_TEXT;
+    d.set_color(Target::Chat, C_DIM);
+    d.write(Target::Chat, alloc::format!("[{name} ended]\n").as_bytes());
+    d.set_color(Target::Chat, C_TEXT);
+    d.draw_tabs();
+    d.draw_focus();
+    d.canvas.flush();
+}
+
+/// The running app this text names, if any. Loose: "the ping pong app"
+/// finds ping_pong (spaces, underscores and case don't matter).
+pub fn find_running(text: &str) -> Option<TaskId> {
+    let norm = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let text = norm(text);
+    let apps = &desktop()?.apps;
+    let running = || apps.iter().filter(|a| a.running);
+    running()
+        .find(|a| norm(&a.name) == text)
+        .or_else(|| running().filter(|a| !a.name.is_empty() && text.contains(&norm(&a.name))).max_by_key(|a| a.name.len()))
+        .map(|a| a.id)
+}
+
+/// The name of an app's tab.
+pub fn app_name(id: TaskId) -> Option<String> {
+    desktop()?.apps.iter().find(|a| a.id == id).map(|a| a.name.clone())
+}
+
+/// Running apps: (name, waiting for input?).
+pub fn running() -> Vec<(String, bool)> {
+    desktop().map(|d| d.apps.iter().filter(|a| a.running).map(|a| (a.name.clone(), a.waiting)).collect()).unwrap_or_default()
+}
+
+/// Show an app's tab and give it the focus.
+pub fn show_app(id: TaskId) {
+    let Some(d) = desktop() else { return };
+    d.show(View::App(id));
+    d.canvas.flush();
+}
+
+/// Run an app's task until it hands control back, with its output going to
+/// its own panel. Never called with a `&mut Desktop` alive (see `desktop()`).
+pub fn run_app(id: TaskId) {
+    let Some(d) = desktop() else { return };
+    let previous = d.output;
+    d.output = Target::App(id);
+    tasks::run(id);
+    let Some(d) = desktop() else { return };
+    d.output = previous;
+    d.canvas.flush();
+}
+
+/// Close an app's tab; a running app is stopped first (its input() or
+/// sleep() returns "stopped", so the program ends normally).
+pub fn close_app(id: TaskId) {
+    if tasks::state(id).is_some() {
+        tasks::request_stop(id);
+        // Give it a few turns to end (it may be in the middle of computing).
+        for _ in 0..1000 {
+            if tasks::state(id).is_none() {
+                break;
+            }
+            run_app(id);
+        }
     }
-    d.output = Target::Chat;
-    d.focus = Focus::Chat;
+    let Some(d) = desktop() else { return };
+    let Some(pos) = d.apps.iter().position(|a| a.id == id) else { return };
+    d.apps.remove(pos);
+    if d.view == View::App(id) {
+        // Show the neighbouring tab, or Home.
+        let next = d.apps.get(pos).or_else(|| d.apps.last()).map(|a| a.id);
+        d.view = next.map_or(View::Home, View::App);
+        d.focus = if d.viewed_app_running() { Focus::App } else { Focus::Chat };
+    }
     d.redraw_all();
 }
 
-/// Read a line for whoever is asking: the running app (typed into its panel)
-/// or the shell (typed into the input box). None = Ctrl-C.
+/// Read a line. From an app: wait until you type a line in its panel. From
+/// the shell: the chat input box — and meanwhile, keep the apps running.
 pub fn read_line(buf: &mut [u8]) -> Option<&str> {
-    let d = desktop()?;
-    let len = d.read_line(buf)?;
+    let len = match tasks::current() {
+        Some(id) => app_read_line(id, buf)?,
+        None => shell_read_line(buf)?,
+    };
     Some(core::str::from_utf8(&buf[..len]).unwrap_or(""))
 }
 
-/// Ctrl-C pressed (in the window)? Other keys are kept; mouse moves and
-/// clicks are handled, so the pointer keeps moving while SeedOS works.
+/// Called often while an app computes (its time slice) or while SeedOS is
+/// busy (the AI writing): true = stop. Mouse moves are handled on the way.
 pub fn interrupt_requested() -> bool {
+    if tasks::current().is_some() {
+        return tasks::checkpoint();
+    }
     let Some(d) = desktop() else { return false };
     let mut stop = false;
     while let Some(ev) = input::poll() {
         match ev {
             Event::Key(3) => stop = true,
-            Event::Key(byte) => d.pending.push_back(Key { byte, serial: false }),
+            Event::Key(byte) => d.pending.push_back(byte),
+            Event::Button { left: true, pressed: true } => {
+                // Clicking a tab works while SeedOS is busy; closing waits.
+                if let Some(TabHit::Show(view)) = d.hit_tab() {
+                    d.show(view);
+                }
+            }
             other => d.mouse(other),
         }
     }
@@ -431,48 +538,155 @@ pub fn interrupt_requested() -> bool {
     stop
 }
 
-impl Desktop {
-    fn panel_mut(&mut self, target: Target) -> &mut TextPanel {
-        match target {
-            Target::Chat => &mut self.chat,
-            Target::Home => &mut self.home,
-            Target::App => match self.app.as_mut() {
-                Some(a) => &mut a.panel,
-                None => &mut self.home,
-            },
+fn app_read_line(id: TaskId, buf: &mut [u8]) -> Option<usize> {
+    {
+        let d = desktop()?;
+        let visible = d.view == View::App(id);
+        let app = d.app_mut(id)?;
+        app.waiting = true;
+        app.typed.clear();
+        if visible {
+            let app = d.apps.iter().find(|a| a.id == id)?;
+            app.panel.cursor(&mut d.canvas, true);
         }
+        d.draw_input();
+        d.canvas.flush();
+    }
+    let line = tasks::wait_line();
+    let d = desktop()?;
+    if let Some(app) = d.app_mut(id) {
+        app.waiting = false;
+    }
+    let line = line?;
+    let n = line.len().min(buf.len());
+    buf[..n].copy_from_slice(&line.as_bytes()[..n]);
+    Some(n)
+}
+
+fn shell_read_line(buf: &mut [u8]) -> Option<usize> {
+    {
+        let d = desktop()?;
+        d.shell_reading = true;
+        d.notice = None;
+        d.input_text.clear();
+        if d.focus == Focus::App && !d.viewed_app_running() {
+            d.focus = Focus::Chat;
+        }
+        d.draw_focus();
+        d.canvas.flush();
+    }
+    let mut len = 0;
+    let result = loop {
+        // Apps first: one that's ready (computing, woken up, or given a line).
+        let ran = match tasks::next_runnable() {
+            Some(id) => {
+                run_app(id);
+                true
+            }
+            None => false,
+        };
+        let step = desktop()?.step(buf, &mut len);
+        match step {
+            Step::Idle => {
+                if !ran {
+                    timer::wait();
+                }
+            }
+            Step::Handled => {}
+            Step::ChatLine(r) => break r,
+            Step::Deliver(id, line) => {
+                tasks::deliver_line(id, line);
+                run_app(id);
+            }
+            Step::Close(id) => close_app(id),
+        }
+    };
+    let d = desktop()?;
+    // Show what was typed in the transcript, and mirror it to the terminal.
+    let text = d.input_text.clone();
+    if d.chat.at_line_start() {
+        d.chat.color = C_USER;
+        d.write(Target::Chat, b"> ");
+    }
+    d.chat.color = C_USER;
+    d.write(Target::Chat, &text);
+    d.chat.color = C_TEXT;
+    d.write(Target::Chat, if result.is_some() { b"\n" } else { b" ^C\n" });
+    d.input_text.clear();
+    console::serial_echo_line(&buf[..len], result.is_some());
+    d.shell_reading = false;
+    d.draw_input();
+    d.canvas.flush();
+    result
+}
+
+impl Desktop {
+    fn app_mut(&mut self, id: TaskId) -> Option<&mut AppTab> {
+        self.apps.iter_mut().find(|a| a.id == id)
+    }
+
+    fn panel_mut(&mut self, target: Target) -> Option<&mut TextPanel> {
+        match target {
+            Target::Chat => Some(&mut self.chat),
+            Target::Home => Some(&mut self.home),
+            Target::App(id) => self.app_mut(id).map(|a| &mut a.panel),
+        }
+    }
+
+    fn set_color(&mut self, target: Target, color: u8) {
+        if let Some(p) = self.panel_mut(target) {
+            p.color = color;
+        }
+    }
+
+    fn viewed_app(&self) -> Option<&AppTab> {
+        match self.view {
+            View::App(id) => self.apps.iter().find(|a| a.id == id),
+            View::Home => None,
+        }
+    }
+
+    fn viewed_app_running(&self) -> bool {
+        self.viewed_app().is_some_and(|a| a.running)
     }
 
     fn visible(&self, target: Target) -> bool {
         match target {
             Target::Chat => true,
             Target::Home => self.view == View::Home,
-            Target::App => self.view == View::App && self.app.is_some(),
+            Target::App(id) => self.view == View::App(id),
         }
     }
 
     /// Write text to a panel, drawing it if it's on screen.
     fn write(&mut self, target: Target, text: &[u8]) {
         let visible = self.visible(target);
+        let scrolled = self.panel_mut(target).is_some_and(|p| p.offset != 0);
         // New output while scrolled back: jump to the bottom first.
-        if self.panel_mut(target).offset != 0 {
-            self.panel_mut(target).offset = 0;
+        if scrolled {
+            if let Some(p) = self.panel_mut(target) {
+                p.offset = 0;
+            }
             if visible {
                 self.redraw_target(target);
             }
         }
-        let reading_here = self.reading == Some(target) && target != Target::Chat;
+        let waiting = match target {
+            Target::App(id) => self.apps.iter().any(|a| a.id == id && a.waiting),
+            _ => false,
+        };
         // Borrow the panel and the canvas separately.
-        let (panel, canvas) = match target {
-            Target::Chat => (&mut self.chat, &mut self.canvas),
-            Target::Home => (&mut self.home, &mut self.canvas),
-            Target::App => match self.app.as_mut() {
-                Some(a) => (&mut a.panel, &mut self.canvas),
-                None => (&mut self.home, &mut self.canvas),
+        let canvas = &mut self.canvas;
+        let panel = match target {
+            Target::Chat => &mut self.chat,
+            Target::Home => &mut self.home,
+            Target::App(id) => match self.apps.iter_mut().find(|a| a.id == id) {
+                Some(a) => &mut a.panel,
+                None => return,
             },
         };
         let mut canvas = visible.then_some(canvas);
-        if reading_here {
+        if waiting {
             if let Some(c) = canvas.as_deref_mut() {
                 panel.cursor(c, false);
             }
@@ -480,7 +694,7 @@ impl Desktop {
         for &b in text {
             panel.put(b, canvas.as_deref_mut());
         }
-        if reading_here {
+        if waiting {
             if let Some(c) = canvas {
                 panel.cursor(c, true);
             }
@@ -525,15 +739,17 @@ impl Desktop {
     }
 
     fn draw_app_area(&mut self) {
-        let reading_app = self.reading == Some(Target::App);
-        match (self.view, self.app.as_ref()) {
-            (View::App, Some(app)) => {
-                app.panel.redraw(&mut self.canvas);
-                if reading_app {
-                    app.panel.cursor(&mut self.canvas, true);
+        match self.view {
+            View::App(id) => match self.apps.iter().find(|a| a.id == id) {
+                Some(app) => {
+                    app.panel.redraw(&mut self.canvas);
+                    if app.waiting {
+                        app.panel.cursor(&mut self.canvas, true);
+                    }
                 }
-            }
-            _ => self.home.redraw(&mut self.canvas),
+                None => self.home.redraw(&mut self.canvas),
+            },
+            View::Home => self.home.redraw(&mut self.canvas),
         }
     }
 
@@ -545,15 +761,14 @@ impl Desktop {
         let inner = r.inset(PAD);
         let y = inner.y + (inner.h.saturating_sub(CHAR_H)) / 2;
         let cols = inner.w / CHAR_W;
-        // What the input box shows depends on who is waiting for a line.
-        let message: Option<String> = match self.reading {
-            None => Some(String::from(self.notice.unwrap_or("Working...  (Ctrl-C stops)"))),
-            Some(Target::App) if self.focus == Focus::Chat => {
-                let name = self.app.as_ref().map_or("The app", |a| a.name.as_str());
-                Some(alloc::format!("{name} is waiting for you below - press Tab or click it. Ctrl-C stops it."))
-            }
-            Some(Target::App) => Some(String::from("Typing goes to the app below. Tab: back here.")),
-            _ => None,
+        // What the input box shows depends on who has the focus.
+        let message: Option<String> = if !self.shell_reading {
+            Some(String::from(self.notice.unwrap_or("Working...  (Ctrl-C stops)")))
+        } else if self.focus == Focus::App {
+            let name = self.viewed_app().map_or("the app", |a| a.name.as_str());
+            Some(alloc::format!("Typing goes to {name} below. Tab or click here: back to the chat."))
+        } else {
+            None
         };
         if let Some(m) = message {
             self.canvas.text(inner.x, y, m.as_bytes(), DIM, PANEL, inner);
@@ -570,11 +785,9 @@ impl Desktop {
             let shown = self.input_text[start..].to_vec();
             self.canvas.text(x, y, &shown, TEXT, PANEL, inner);
         }
-        if focused {
-            let col = self.input_text.len().min(cols.saturating_sub(3));
-            let cx = x + col * CHAR_W;
-            self.canvas.fill(Rect::new(cx, y + CHAR_H - 3, CHAR_W - 2, 2).intersect(&inner), CURSOR);
-        }
+        let col = self.input_text.len().min(cols.saturating_sub(3));
+        let cx = x + col * CHAR_W;
+        self.canvas.fill(Rect::new(cx, y + CHAR_H - 3, CHAR_W - 2, 2).intersect(&inner), CURSOR);
     }
 
     fn draw_tabs(&mut self) {
@@ -584,25 +797,39 @@ impl Desktop {
         self.canvas.text(r.x + 4, y, b"SeedOS", FOCUS, DESK, r);
         let mut x = r.x + 4 + 8 * CHAR_W;
         self.tab_hits.clear();
-        let mut tabs: Vec<(String, View)> = alloc::vec![(String::from("Home"), View::Home)];
-        if let Some(app) = &self.app {
-            let label = if app.running { app.name.clone() } else { alloc::format!("{} (ended)", app.name) };
-            tabs.push((label, View::App));
+        // (label, view, closable)
+        let mut tabs: Vec<(String, View, Option<TaskId>)> = alloc::vec![(String::from("F1 Home"), View::Home, None)];
+        for (i, app) in self.apps.iter().enumerate() {
+            let key = if i < 8 { alloc::format!("F{} ", i + 2) } else { String::new() };
+            let ended = if app.running { "" } else { " (ended)" };
+            tabs.push((alloc::format!("{key}{}{ended}", app.name), View::App(app.id), Some(app.id)));
         }
-        for (i, (label, view)) in tabs.iter().enumerate() {
-            let w = (label.len() + 6) * CHAR_W;
+        for (label, view, closable) in &tabs {
+            let close_w = if closable.is_some() { 3 * CHAR_W } else { 0 };
+            let w = (label.len() + 2) * CHAR_W + close_w;
+            if x + w > r.right() {
+                // No room: show that there are more tabs.
+                self.canvas.text(x, y, b">>", DIM, DESK, r);
+                break;
+            }
             let tab = Rect::new(x, r.y + 2, w, r.h - 2);
             let on = *view == self.view;
-            self.canvas.fill(tab, if on { TAB_ON } else { TAB_OFF });
+            let bg = if on { TAB_ON } else { TAB_OFF };
+            self.canvas.fill(tab, bg);
             if on {
                 self.canvas.fill(Rect::new(tab.x, tab.bottom() - 2, tab.w, 2), FOCUS);
             }
-            let text = alloc::format!("F{} {label}", i + 1);
-            self.canvas.text(tab.x + CHAR_W, y, text.as_bytes(), if on { TEXT } else { DIM }, if on { TAB_ON } else { TAB_OFF }, tab);
-            self.tab_hits.push((tab, *view));
+            self.canvas.text(tab.x + CHAR_W, y, label.as_bytes(), if on { TEXT } else { DIM }, bg, tab);
+            if let Some(id) = closable {
+                let cx = tab.right() - close_w;
+                let close = Rect::new(cx, tab.y, close_w, tab.h);
+                self.canvas.text(cx + CHAR_W / 2, y, b"x", NOTE, bg, close);
+                self.tab_hits.push((close, TabHit::Close(*id)));
+            }
+            self.tab_hits.push((tab, TabHit::Show(*view)));
             x += w + 6;
         }
-        let hint: &[u8] = b"Tab: switch typing  PgUp/PgDn: scroll  Ctrl-L: redraw";
+        let hint: &[u8] = b"Tab: switch typing  Ctrl-L: redraw";
         let hx = r.right().saturating_sub(hint.len() * CHAR_W + 4);
         if hx > x + CHAR_W {
             self.canvas.text(hx, y, hint, DIM, DESK, r);
@@ -611,39 +838,51 @@ impl Desktop {
 
     // ---- Input ----------------------------------------------------------
 
-    /// The next key from anywhere, handling mouse events on the way.
-    fn next_key(&mut self) -> Option<Key> {
+    /// The next key (terminal or window), handling mouse events on the way.
+    /// A click on a tab's close button comes back as `Err(id)`.
+    fn next_key(&mut self) -> Option<Result<u8, TaskId>> {
         if let Some(k) = self.pending.pop_front() {
-            return Some(k);
+            return Some(Ok(k));
         }
         if let Some(byte) = console::serial_byte() {
-            return Some(Key { byte, serial: true });
+            return Some(Ok(byte));
         }
         while let Some(ev) = input::poll() {
             match ev {
-                Event::Key(byte) => return Some(Key { byte, serial: false }),
+                Event::Key(byte) => return Some(Ok(byte)),
+                Event::Button { left: true, pressed: true } => match self.hit_tab() {
+                    Some(TabHit::Close(id)) => return Some(Err(id)),
+                    Some(TabHit::Show(view)) => self.show(view),
+                    None => self.click_panels(),
+                },
                 other => self.mouse(other),
             }
         }
         None
     }
 
+    fn hit_tab(&self) -> Option<TabHit> {
+        let (x, y) = self.canvas.pointer()?;
+        // Close buttons are listed before their tab, so they win.
+        self.tab_hits.iter().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h)
+    }
+
+    fn click_panels(&mut self) {
+        let Some((x, y)) = self.canvas.pointer() else { return };
+        if self.chat_frame.contains(x, y) || self.input_rect.contains(x, y) {
+            self.set_focus(Focus::Chat);
+        } else if self.app_frame.contains(x, y) {
+            self.set_focus(Focus::App);
+        }
+    }
+
+    /// Pointer moves and the wheel.
     fn mouse(&mut self, ev: Event) {
         match ev {
             Event::Pointer(fx, fy) => {
                 let x = (fx * (self.canvas.width - 1) as f32) as usize;
                 let y = (fy * (self.canvas.height - 1) as f32) as usize;
                 self.canvas.set_pointer(Some((x, y)));
-            }
-            Event::Button { left: true, pressed: true } => {
-                let Some((x, y)) = self.canvas.pointer() else { return };
-                if let Some(&(_, view)) = self.tab_hits.iter().find(|(r, _)| r.contains(x, y)) {
-                    self.show(view);
-                } else if self.chat_frame.contains(x, y) || self.input_rect.contains(x, y) {
-                    self.set_focus(Focus::Chat);
-                } else if self.app_frame.contains(x, y) && self.view == View::App {
-                    self.set_focus(Focus::App);
-                }
             }
             Event::Wheel(n) => {
                 let Some((x, y)) = self.canvas.pointer() else { return };
@@ -652,8 +891,8 @@ impl Desktop {
                         self.chat.redraw(&mut self.canvas);
                     }
                 } else if self.app_frame.contains(x, y) {
-                    let target = if self.view == View::App { Target::App } else { Target::Home };
-                    if self.panel_mut(target).scroll(n as isize * 3) {
+                    let target = self.viewed_target();
+                    if self.panel_mut(target).is_some_and(|p| p.scroll(n as isize * 3)) {
                         self.draw_app_area();
                     }
                 }
@@ -663,149 +902,166 @@ impl Desktop {
         self.canvas.flush();
     }
 
-    /// Switch the app panel to Home or the app.
+    fn viewed_target(&self) -> Target {
+        match self.view {
+            View::App(id) => Target::App(id),
+            View::Home => Target::Home,
+        }
+    }
+
+    /// Switch the app panel to Home or an app; a running app gets the focus.
     fn show(&mut self, view: View) {
-        if view == View::App && self.app.is_none() {
-            return;
+        if let View::App(id) = view {
+            if !self.apps.iter().any(|a| a.id == id) {
+                return;
+            }
         }
         self.view = view;
-        self.focus = if view == View::App && self.app.as_ref().is_some_and(|a| a.running) { Focus::App } else { Focus::Chat };
+        self.focus = if self.viewed_app_running() { Focus::App } else { Focus::Chat };
         self.draw_tabs();
         self.draw_app_area();
         self.draw_focus();
     }
 
     fn set_focus(&mut self, focus: Focus) {
-        let focus = if focus == Focus::App && !self.app.as_ref().is_some_and(|a| a.running) { Focus::Chat } else { focus };
+        let focus = if focus == Focus::App && !self.viewed_app_running() { Focus::Chat } else { focus };
         if focus != self.focus {
             self.focus = focus;
             self.draw_focus();
         }
     }
 
-    fn read_line(&mut self, buf: &mut [u8]) -> Option<usize> {
-        let app_running = self.app.as_ref().is_some_and(|a| a.running);
-        let target = if self.output == Target::App && app_running { Target::App } else { Target::Chat };
-        self.reading = Some(target);
-        self.notice = None;
-        if target == Target::App {
-            if self.view != View::App {
-                self.view = View::App;
-                self.draw_tabs();
+    /// One round of the shell's input loop: handle at most one key.
+    fn step(&mut self, buf: &mut [u8], len: &mut usize) -> Step {
+        let key = match self.next_key() {
+            None => {
+                self.canvas.flush();
+                return Step::Idle;
             }
-            self.focus = Focus::App;
-            self.draw_app_area(); // also shows the cursor
-        } else {
-            self.focus = Focus::Chat;
-            self.input_text.clear();
-        }
-        self.draw_focus();
-        self.canvas.flush();
-
-        let mut len = 0;
-        let result = loop {
-            let Some(k) = self.next_key() else {
-                timer::wait();
-                continue;
-            };
-            // Keys that work everywhere.
-            match k.byte {
-                3 => break None, // Ctrl-C
-                b'\t' if !k.serial => {
-                    self.set_focus(if self.focus == Focus::Chat { Focus::App } else { Focus::Chat });
-                    if self.focus == Focus::App && self.view != View::App {
-                        self.show(View::App);
-                    }
-                    self.canvas.flush();
-                    continue;
-                }
-                12 => {
-                    // Ctrl-L: redraw the whole screen (if anything ever looks wrong).
-                    self.redraw_all();
-                    continue;
-                }
-                key::F1 => {
-                    self.show(View::Home);
-                    self.canvas.flush();
-                    continue;
-                }
-                b if b == key::F1 + 1 => {
-                    self.show(View::App);
-                    self.canvas.flush();
-                    continue;
-                }
-                key::PAGE_UP | key::PAGE_DOWN => {
-                    let delta = if k.byte == key::PAGE_UP { 1 } else { -1 };
-                    let on_chat = self.focus == Focus::Chat;
-                    let t = if on_chat { Target::Chat } else if self.view == View::App { Target::App } else { Target::Home };
-                    let page = self.panel_mut(t).rows.saturating_sub(2).max(1) as isize;
-                    if self.panel_mut(t).scroll(delta * page) {
-                        self.redraw_target(t);
-                    }
-                    self.canvas.flush();
-                    continue;
-                }
-                _ => {}
-            }
-            // Window keys go only to the focused part; terminal keys always count.
-            let focused = match target {
-                Target::App => self.focus == Focus::App && self.view == View::App,
-                _ => self.focus == Focus::Chat,
-            };
-            if !k.serial && !focused {
-                continue;
-            }
-            match k.byte {
-                b'\r' | b'\n' => break Some(len),
-                0x08 | 0x7F if len > 0 => {
-                    len -= 1;
-                    if target == Target::App {
-                        self.write(Target::App, b"\x08");
-                    } else {
-                        self.input_text.pop();
-                        self.draw_input();
-                    }
-                }
-                b @ 0x20..=0x7E if len < buf.len() => {
-                    buf[len] = b;
-                    len += 1;
-                    if target == Target::App {
-                        self.write(Target::App, &[b]);
-                    } else {
-                        self.input_text.push(b);
-                        self.draw_input();
-                    }
-                }
-                _ => {}
-            }
-            self.canvas.flush();
+            Some(Err(id)) => return Step::Close(id),
+            Some(Ok(k)) => k,
         };
-
-        // Show what was typed in the transcript, and mirror it to the terminal.
-        match target {
-            Target::App => {
-                if let (View::App, Some(app)) = (self.view, self.app.as_ref()) {
-                    app.panel.cursor(&mut self.canvas, false);
-                }
-                self.write(Target::App, if result.is_some() { b"\n" } else { b"^C\n" });
-            }
-            _ => {
-                let text = self.input_text.clone();
-                if self.chat.at_line_start() {
-                    self.chat.color = C_USER;
-                    self.write(Target::Chat, b"> ");
-                }
-                self.chat.color = C_USER;
-                self.write(Target::Chat, &text);
-                self.chat.color = C_TEXT;
-                self.write(Target::Chat, if result.is_some() { b"\n" } else { b" ^C\n" });
-                self.input_text.clear();
-            }
-        }
-        console::serial_echo_line(&buf[..len], result.is_some());
-        self.reading = None;
-        self.draw_input();
+        let step = self.key(key, buf, len);
         self.canvas.flush();
-        result
+        step
+    }
+
+    fn key(&mut self, k: u8, buf: &mut [u8], len: &mut usize) -> Step {
+        // Keys that work everywhere.
+        match k {
+            b'\t' => {
+                if self.focus == Focus::Chat && !self.viewed_app_running() {
+                    // Jump to the newest running app.
+                    if let Some(id) = self.apps.iter().rev().find(|a| a.running).map(|a| a.id) {
+                        self.show(View::App(id));
+                    }
+                } else {
+                    self.set_focus(if self.focus == Focus::Chat { Focus::App } else { Focus::Chat });
+                }
+                return Step::Handled;
+            }
+            12 => {
+                // Ctrl-L: redraw the whole screen (if anything ever looks wrong).
+                self.redraw_all();
+                return Step::Handled;
+            }
+            key::F1 => {
+                self.show(View::Home);
+                return Step::Handled;
+            }
+            f if (key::F1 + 1..=key::F1 + 8).contains(&f) => {
+                let i = (f - key::F1 - 1) as usize;
+                if let Some(id) = self.apps.get(i).map(|a| a.id) {
+                    self.show(View::App(id));
+                }
+                return Step::Handled;
+            }
+            key::PAGE_UP | key::PAGE_DOWN => {
+                let delta = if k == key::PAGE_UP { 1 } else { -1 };
+                let t = if self.focus == Focus::Chat { Target::Chat } else { self.viewed_target() };
+                let Some(p) = self.panel_mut(t) else { return Step::Handled };
+                let page = p.rows.saturating_sub(2).max(1) as isize;
+                if p.scroll(delta * page) {
+                    self.redraw_target(t);
+                }
+                return Step::Handled;
+            }
+            _ => {}
+        }
+        match self.focus {
+            Focus::Chat => self.chat_key(k, buf, len),
+            Focus::App => self.app_key(k),
+        }
+    }
+
+    fn chat_key(&mut self, k: u8, buf: &mut [u8], len: &mut usize) -> Step {
+        match k {
+            3 => return Step::ChatLine(None), // Ctrl-C
+            b'\r' | b'\n' => return Step::ChatLine(Some(*len)),
+            0x08 | 0x7F if *len > 0 => {
+                *len -= 1;
+                self.input_text.pop();
+                self.draw_input();
+            }
+            b @ 0x20..=0x7E if *len < buf.len() => {
+                buf[*len] = b;
+                *len += 1;
+                self.input_text.push(b);
+                self.draw_input();
+            }
+            _ => {}
+        }
+        Step::Handled
+    }
+
+    /// The app got its line: no longer waiting, and its cursor goes away.
+    fn stop_waiting(&mut self, id: TaskId) {
+        let visible = self.view == View::App(id);
+        let Some(app) = self.apps.iter_mut().find(|a| a.id == id) else { return };
+        app.waiting = false;
+        if visible {
+            app.panel.cursor(&mut self.canvas, false);
+        }
+    }
+
+    /// A key for the app on screen: typed into its panel; Enter sends the line.
+    fn app_key(&mut self, k: u8) -> Step {
+        let View::App(id) = self.view else { return Step::Handled };
+        let Some(app) = self.app_mut(id) else { return Step::Handled };
+        if k == 3 {
+            // Ctrl-C stops the app (whether it's waiting or computing).
+            if app.waiting {
+                app.typed.clear();
+                self.write(Target::App(id), b"^C\n");
+                self.stop_waiting(id);
+                return Step::Deliver(id, None);
+            }
+            tasks::request_stop(id);
+            return Step::Handled;
+        }
+        if !app.waiting {
+            return Step::Handled; // it isn't asking for anything right now
+        }
+        match k {
+            b'\r' | b'\n' => {
+                let line = core::mem::take(&mut app.typed);
+                self.write(Target::App(id), b"\n");
+                self.stop_waiting(id);
+                console::serial_echo_line(&line, true);
+                Step::Deliver(id, Some(String::from_utf8_lossy(&line).into_owned()))
+            }
+            0x08 | 0x7F => {
+                if app.typed.pop().is_some() {
+                    self.write(Target::App(id), b"\x08");
+                }
+                Step::Handled
+            }
+            b @ 0x20..=0x7E if app.typed.len() < 4096 => {
+                app.typed.push(b);
+                self.write(Target::App(id), &[b]);
+                Step::Handled
+            }
+            _ => Step::Handled,
+        }
     }
 }

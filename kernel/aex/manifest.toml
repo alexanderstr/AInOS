@@ -1,6 +1,6 @@
 name     = "seed.kernel"
 kind     = "kernel"
-version  = "0.6.0"
+version  = "0.7.0"
 arch     = "aarch64"
 summary  = "SeedOS core kernel: owns the machine after UEFI exits; console, data disk, programs, built-in coding LLM that writes programs."
 
@@ -20,5 +20,5 @@ requires = [
 [origin]
 built_by = "Claude Opus 5.5, with human approval"
 built_at = "2026-11-29"
-parent   = "seed.kernel 0.5.0"
+parent   = "seed.kernel 0.6.0"
 approved = true

@@ -7,6 +7,7 @@
 
 use crate::{console, storage};
 use aex::Aex;
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -76,28 +77,47 @@ pub fn run(name: &str) {
     };
 
     // Capabilities come from the manifest (approved when the program was saved).
-    let caps: Vec<&str> = info.requires.iter().map(|r| r.as_str()).filter(|r| *r != "console").collect();
-    let graphic = crate::desktop::active();
-    if graphic {
-        // The program gets its own tab and the panel below the chat.
-        say!("Starting {} {} in the panel below.", info.name, info.version);
-        crate::desktop::app_started(&info.name);
+    let caps: Vec<String> = info.requires.iter().filter(|r| r.as_str() != "console").cloned().collect();
+    let source = String::from(source);
+
+    if !crate::desktop::active() {
+        // Text console: the program runs here until it ends.
+        say!("--- {} {} (type quit or press Ctrl-C to leave) ---", info.name, info.version);
+        let ending = run_source(&info.name, &source, &caps);
+        say!("{ending}");
+        return;
     }
-    say!("--- {} {} (type quit or press Ctrl-C to leave) ---", info.name, info.version);
+
+    // Graphic shell: the program becomes a task with its own tab; the chat
+    // stays usable while it runs.
+    if let Some(id) = crate::desktop::find_running(&info.name) {
+        crate::desktop::show_app(id);
+        return say!("{} is already running - switched to its tab.", info.name);
+    }
+    let (name, version) = (info.name.clone(), info.version.clone());
+    let task_name = name.clone();
+    let id = crate::tasks::spawn(Box::new(move || {
+        say!("--- {name} {version} (type quit or press Ctrl-C to leave) ---");
+        let ending = run_source(&name, &source, &caps);
+        if let Some(id) = crate::tasks::current() {
+            crate::desktop::app_finished(id, &format!("\n{ending}\n"));
+        }
+    }));
+    crate::desktop::app_started(id, &task_name);
+    say!("Started {} {} in a new tab.", task_name, info.version);
+    // Let it run until it first waits (shows its first prompt).
+    crate::desktop::run_app(id);
+}
+
+/// Run a program's source to the end; returns the closing line
+/// ("--- calculator finished ---").
+fn run_source(name: &str, source: &str, caps: &[String]) -> String {
+    let caps: Vec<&str> = caps.iter().map(|c| c.as_str()).collect();
     let mut host = KernelHost { cwd: String::from("/home") };
-    let result = script::run(source, &mut host, &caps);
-    let ending = match &result {
-        Ok(()) => format!("--- {} finished ---", info.name),
-        Err(e) if e.kind == ErrorKind::Stopped => format!("--- {} stopped ---", info.name),
-        Err(e) => format!("--- {} crashed: {e} ---", info.name),
-    };
-    if graphic {
-        // Shown in the app's panel; then output and typing go back to the chat.
-        crate::desktop::app_finished(&format!("\n{ending}\n"));
-    }
-    match result {
-        Ok(()) => say!("{ending}"),
-        Err(_) => say!("\n{ending}"),
+    match script::run(source, &mut host, &caps) {
+        Ok(()) => format!("--- {name} finished ---"),
+        Err(e) if e.kind == ErrorKind::Stopped => format!("--- {name} stopped ---"),
+        Err(e) => format!("--- {name} crashed: {e} ---"),
     }
 }
 
@@ -247,6 +267,9 @@ impl Host for KernelHost {
 
     /// Wait, idling the CPU; Ctrl-C ends the wait (and the program).
     fn sleep(&mut self, seconds: f64) -> bool {
+        if crate::tasks::current().is_some() {
+            return crate::tasks::sleep(seconds); // other apps and the chat keep going
+        }
         let start = crate::timer::ticks();
         while crate::timer::seconds_since(start) < seconds {
             if console::interrupt_requested() {

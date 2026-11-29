@@ -272,6 +272,10 @@ const CTRL_C: u8 = 3;
 
 /// Has Ctrl-C been pressed? (Used by running programs; other keys are kept.)
 pub fn interrupt_requested() -> bool {
+    // An app task in the graphic shell: its time slice and stop flag.
+    if desktop::active() && crate::tasks::current().is_some() {
+        return desktop::interrupt_requested();
+    }
     let Some(c) = console() else { return false };
     let serial = match c.uart.try_read() {
         Some(CTRL_C) => true,

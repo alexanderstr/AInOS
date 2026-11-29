@@ -2,7 +2,7 @@
 //! hand it to the AI as a plain-language request.
 
 use crate::ai::{self, Brain};
-use crate::{apps, clock, console, heap, net, rng, storage, tcpip, tls};
+use crate::{apps, clock, console, desktop, heap, net, rng, storage, tcpip, tls};
 use aex::Aex;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -37,6 +37,11 @@ pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
                 None => say!("usage: restore <program> <version>   (see: history <program>)"),
             },
             "ai" => ai::answer(&mut brain, arg),
+            "running" | "ps" => list_running(),
+            // "close calculator", "switch to ping pong" — for apps that are running.
+            "close" | "stop" | "kill" | "quit" | "exit" if desktop::find_running(arg).is_some() => close_app(arg),
+            "close" | "stop" | "kill" => say!("No running app called '{arg}'. See: running"),
+            "switch" | "show" | "go" if desktop::find_running(arg).is_some() => switch_app(arg),
             "mem" => mem(info),
             "date" => date(),
             "random" => random(),
@@ -70,7 +75,34 @@ fn help() {
     say!("  resolve <name>    name → IP address (DNS)      http <host>[/path]  fetch a web page (plain HTTP)");
     say!("  https <host>[/path]  fetch a web page over an encrypted, certificate-checked connection");
     say!("  clear             clear the screen             crash          test the crash handler");
-    say!("In a program: type quit (or press Ctrl-C) to go back to seed>.");
+    say!("  running           apps that are running        close <app>    stop an app and close its tab");
+    say!("  switch to <app>   show a running app");
+    say!("Apps run in tabs below the chat: click a tab (or F1..F9) to switch, its x to close.");
+    say!("Tab moves typing between the chat and the app. In an app: quit or Ctrl-C ends it.");
+}
+
+fn list_running() {
+    if !desktop::active() {
+        return say!("Programs run one at a time on the text console.");
+    }
+    let apps = desktop::running();
+    if apps.is_empty() {
+        return say!("No apps running. Start one by its name, e.g. calculator (see: apps)");
+    }
+    for (name, waiting) in apps {
+        say!("  {:<16} {}", name, if waiting { "waiting for you" } else { "working" });
+    }
+}
+
+fn close_app(arg: &str) {
+    let Some(id) = desktop::find_running(arg) else { return };
+    desktop::close_app(id); // writes "[name ended]" in the chat
+}
+
+fn switch_app(arg: &str) {
+    let Some(id) = desktop::find_running(arg) else { return };
+    desktop::show_app(id);
+    say!("Switched to {}. (Tab: back to the chat)", desktop::app_name(id).unwrap_or_default());
 }
 
 fn date() {
