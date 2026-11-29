@@ -36,3 +36,13 @@ prompts = [
   "lets for now skip byte code and dlls and proceed with executing the rest",
 ]
 summary = "Self-building milestone 1: SeedOS Python interpreter, data disk (virtio + FAT32), programs as AEX files in /apps, builder (write, check, fix, approve, save), router for plain-language requests, Ctrl-C."
+
+[[history]]
+version = "0.5.0"
+parent  = "0.4.0"
+prompts = [
+  "can we implement os and sys?",
+  "can we upgrade the model?",
+  "what needs to be done for milestone 3? ... yes",
+]
+summary = "Programs can use real files (os, open, with) with a permission prompt; 3B model (Q4_0); milestone 3: change programs by request, diff, versions in /apps/.versions, history/undo/restore."

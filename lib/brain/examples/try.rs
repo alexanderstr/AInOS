@@ -87,6 +87,38 @@ fn main() {
                 Err(e) => println!("=== failed: {e}"),
             }
         }
+        "change" => {
+            // try change <file.py> "<what it does>" "<change request>"
+            let source = std::fs::read_to_string(&args[1]).unwrap();
+            let builder = Builder::new(&mut model, &tokenizer);
+            let mut sampler = Sampler::new(0.2, 0.9, 42).with_repeat_penalty(1.1);
+            let t = std::time::Instant::now();
+            let result = builder.change_program(&mut model, &tokenizer, &mut sampler, &source, &args[2], &args[3], 3, |p| match p {
+                Progress::Text(_) => true,
+                Progress::Retry { attempt, error } => {
+                    println!("--- attempt {attempt} failed: {error}");
+                    true
+                }
+            });
+            println!("=== {:.1}s", t.elapsed().as_secs_f64());
+            match result {
+                Ok(p) => {
+                    println!("=== valid after {} attempt(s). What changed:", p.attempts);
+                    for l in brain::diff(&source, &p.source) {
+                        match l {
+                            brain::DiffLine::Added(t) => println!("+ {t}"),
+                            brain::DiffLine::Removed(t) => println!("- {t}"),
+                            brain::DiffLine::Same(_) => {}
+                        }
+                    }
+                    println!("=== running it:");
+                    if let Err(e) = script::run(&p.source, &mut Terminal(script::memfs::MemoryFs::new()), &p.requires) {
+                        println!("\n=== program stopped: {e}");
+                    }
+                }
+                Err(e) => println!("=== failed: {e}"),
+            }
+        }
         _ => {
             let _ = Action::Answer;
             eprintln!("usage: try route|build \"request\" [apps]");

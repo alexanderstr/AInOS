@@ -68,7 +68,12 @@ Delete `build/data.img` to start over.
 1. ✅ "Write and save a calculator": interpreter, data disk, builder, router, run.
 2. "Write a two-panel file manager": bigger model (Qwen2.5-Coder 1.5B, longer
    context), program API for screen / keys / files, checked against `requires`.
-3. "Add a feature to it": change existing programs (new version, history, undo).
+3. ✅ "Add a feature to it": `add powers to calc` → the builder gets the current
+   code + intent and writes the complete new version → check + trial run → diff
+   (+/- lines) → you approve → saved as the next version (1.0.0 → 1.1.0). INTENT
+   gets the change appended, HISTORY a new entry with a parent fingerprint; the old
+   file goes to `/apps/.versions/<name>-<version>.aex`. Commands: `history <name>`,
+   `undo <name>`, `restore <name> <version>`.
 4. "Load it with SeedOS": settings + autostart.
 
 ## Known limits (milestone 1)

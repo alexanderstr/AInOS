@@ -57,7 +57,9 @@
 - [x] Milestone 1: "make me a calculator" → written, checked, approved, saved in /apps, runs after reboot
   - `lib/script` (SeedOS Python interpreter), `lib/fat32`, `kernel/src/virtio.rs` (data disk), `lib/brain` (builder + router), `kernel/src/{shell,ai,apps}.rs`
 - [ ] Milestone 2: two-panel file manager — Qwen2.5-Coder 1.5B + 8K context; screen/keys/files API checked against `requires`
-- [ ] Milestone 3: change programs — new version + history + undo
+- [x] Milestone 3: change programs — "add powers to calc" → rewritten, diff shown, approved, saved as 1.1.0; old versions in /apps/.versions; `history`, `undo`, `restore`
+- [x] Programs can use files: `os`, `os.path`, `open()`, `with` (needs "files" in `requires`, asked when saving)
+- [x] Qwen2.5-Coder 3B (Q4_0 + Q6_K) runs; 4K context
 - [ ] Milestone 4: autostart — /system/settings, boot into a program
 - [ ] Multi-turn chat (remember earlier questions)
 - [ ] HOOKS with the brain (AEX 0.5)

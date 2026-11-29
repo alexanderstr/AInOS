@@ -176,12 +176,13 @@ pub fn handle_request(brain: &mut Result<Brain, &'static str>, request: &str) {
     if !decision.sure {
         // The model guessed: let the user confirm with one key.
         let run_target = match &action {
-            Action::Run(n) => n.clone(),
+            Action::Run(n) | Action::Change(n) => n.clone(),
             _ => names.first().map(|n| String::from(*n)).unwrap_or_default(),
         };
         let default = match &action {
             Action::Create => '1',
             Action::Run(_) => '2',
+            Action::Change(_) => '2',
             Action::Answer => '3',
         };
         console::print("Not sure what you mean: 1) create a program");
@@ -203,6 +204,7 @@ pub fn handle_request(brain: &mut Result<Brain, &'static str>, request: &str) {
         Action::Answer => answer(brain, request),
         Action::Run(name) => apps::run(&name),
         Action::Create => create_program(coder, request),
+        Action::Change(name) => change_program(coder, &name, request),
     }
 }
 
@@ -255,4 +257,106 @@ fn create_program(c: &mut Coder, request: &str) {
     if console::confirm("Run it now?", true) {
         apps::run(&name);
     }
+}
+
+/// Write a new version of an existing program: the builder rewrites it, you
+/// see what changed, approve it, and the old version is kept (undo works).
+fn change_program(c: &mut Coder, name: &str, request: &str) {
+    let old_bytes = match apps::read(name) {
+        Ok(b) => b,
+        Err(e) => return say!("{name}: {e}"),
+    };
+    let old = match brain::ProgramFile::parse(&old_bytes) {
+        Ok(p) => p,
+        Err(e) => return say!("{name}: {e}"),
+    };
+    say!("Changing {name} {}: \"{request}\"", old.info.version);
+    say!("(Ctrl-C stops it)\n");
+    let mut sampler = Sampler::new(0.2, 0.9, timer::ticks()).with_repeat_penalty(1.1);
+    let start = timer::ticks();
+    let result = c.builder.change_program(&mut c.model, &c.tokenizer, &mut sampler, &old.source, &old.intent, request, 3, |p| match p {
+        Progress::Text(t) => {
+            console::print_bytes(t);
+            !console::interrupt_requested()
+        }
+        Progress::Retry { attempt, error } => {
+            say!("\n\n[try {attempt}: {error}]\n[asking the model to fix it...]\n");
+            !console::interrupt_requested()
+        }
+    });
+    let program = match result {
+        Ok(p) => p,
+        Err(e) if e == "stopped" => return say!("^C\nStopped. Nothing was changed."),
+        Err(e) => return say!("\n\nCould not write a working new version: {e}\n{name} is unchanged."),
+    };
+    say!("\n\nThe new version passed the check (try {}, {:.0}s).", program.attempts, timer::seconds_since(start));
+
+    if !show_diff(&old.source, &program.source) {
+        return say!("The model returned the same program: nothing to save.");
+    }
+    let had_files = old.info.requires.iter().any(|r| r == script::FILES);
+    if program.requires.contains(&script::FILES)
+        && !had_files
+        && !console::confirm("The new version wants to read and change files on the data disk. Allow?", false)
+    {
+        return say!("Not saved (it needs file access to work). {name} is unchanged.");
+    }
+    let new_version = brain::next_version(&old.info.version);
+    if !console::confirm(&alloc::format!("Save as {name} {new_version}? (version {} is kept)", old.info.version), true) {
+        return say!("Not saved. {name} is unchanged.");
+    }
+    let built_by = alloc::format!("{} (inside SeedOS)", c.file);
+    let (bytes, version) = match brain::new_version_aex(&old_bytes, request, &program.source, &built_by, &program.requires) {
+        Ok(v) => v,
+        Err(e) => return say!("Could not build the new version: {e}"),
+    };
+    match apps::save_new_version(name, &old_bytes, &old.info.version, &bytes) {
+        Ok(()) => say!("Saved {name} {version}. Go back any time with: undo {name}"),
+        Err(e) => return say!("Could not save: {e}"),
+    }
+    if console::confirm("Run it now?", true) {
+        apps::run(name);
+    }
+}
+
+/// Show what changed (+ added, - removed, with a line of context).
+/// Returns false if nothing changed.
+fn show_diff(old: &str, new: &str) -> bool {
+    use brain::DiffLine::*;
+    let d = brain::diff(old, new);
+    let changed: Vec<bool> = d.iter().map(|l| !matches!(l, Same(_))).collect();
+    let (added, removed) = d.iter().fold((0, 0), |(a, r), l| match l {
+        Added(_) => (a + 1, r),
+        Removed(_) => (a, r + 1),
+        Same(_) => (a, r),
+    });
+    if added + removed == 0 {
+        return false;
+    }
+    say!("\nWhat changed ({added} lines added, {removed} removed):");
+    let near_change = |i: usize| changed[i.saturating_sub(1)..(i + 2).min(changed.len())].iter().any(|c| *c);
+    let mut shown = 0;
+    let mut skipped = false;
+    for (i, line) in d.iter().enumerate() {
+        if shown >= 80 {
+            say!("  ... (more changes not shown)");
+            break;
+        }
+        let (mark, text) = match line {
+            Added(t) => ("+ ", *t),
+            Removed(t) => ("- ", *t),
+            Same(t) if near_change(i) => ("  ", *t),
+            Same(_) => {
+                skipped = true;
+                continue;
+            }
+        };
+        if skipped {
+            say!("  ...");
+            skipped = false;
+        }
+        say!("{mark}{text}");
+        shown += 1;
+    }
+    true
 }

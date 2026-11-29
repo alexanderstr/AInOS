@@ -247,3 +247,116 @@ impl Host for KernelHost {
         crate::timer::ticks().wrapping_mul(0x9E37_79B9_7F4A_7C15)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Versions: every change keeps the old version in /apps/.versions
+// ---------------------------------------------------------------------------
+
+pub const VERSIONS_FOLDER: &str = "/apps/.versions";
+
+fn version_path(name: &str, version: &str) -> String {
+    format!("{VERSIONS_FOLDER}/{name}-{version}.aex")
+}
+
+/// "1.10.0" → (1, 10, 0), for comparing versions.
+fn version_key(v: &str) -> (u32, u32, u32) {
+    let mut p = v.split('.').map(|x| x.parse().unwrap_or(0));
+    (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0))
+}
+
+/// The program file's bytes.
+pub fn read(name: &str) -> Result<Vec<u8>, String> {
+    storage::with(|d| d.read(&path_of(name)))
+}
+
+/// Keep the old version, then write the new one.
+pub fn save_new_version(name: &str, old_bytes: &[u8], old_version: &str, new_bytes: &[u8]) -> Result<(), String> {
+    match storage::raw(|d| d.mkdir(VERSIONS_FOLDER)) {
+        Ok(()) | Err(fat32::Error::AlreadyExists) => {}
+        Err(e) => return Err(String::from(e.message())),
+    }
+    storage::with(|d| d.write(&version_path(name, old_version), old_bytes))?;
+    storage::with(|d| d.write(&path_of(name), new_bytes))
+}
+
+/// Saved older versions of a program, oldest first.
+pub fn saved_versions(name: &str) -> Vec<String> {
+    let prefix = format!("{name}-");
+    let mut versions: Vec<String> = storage::with(|d| d.list(VERSIONS_FOLDER))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| e.name.strip_prefix(&prefix)?.strip_suffix(".aex").map(String::from))
+        .collect();
+    versions.sort_by_key(|v| version_key(v));
+    versions
+}
+
+fn current(name: &str) -> Result<(Vec<u8>, brain::ProgramFile), String> {
+    let bytes = read(name).map_err(|e| format!("{name}: {e}"))?;
+    let program = brain::ProgramFile::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
+    Ok((bytes, program))
+}
+
+/// `history <name>`: every version, what changed, which are saved.
+pub fn history(name: &str) {
+    let (_, program) = match current(name) {
+        Ok(p) => p,
+        Err(e) => return say!("history: {e}"),
+    };
+    let saved = saved_versions(name);
+    say!("{name} — now version {}", program.info.version);
+    let entries = program.history_entries();
+    for (version, request) in &entries {
+        let (version, request) = (version.clone(), request.clone());
+        let mark = if version == program.info.version {
+            String::from("  (current)")
+        } else if saved.contains(&version) {
+            format!("  (saved: restore {name} {version})")
+        } else {
+            String::new()
+        };
+        say!("  {version:<8} {request}{mark}");
+    }
+    // Saved versions this file doesn't know about (e.g. newer ones after an undo).
+    for version in saved.iter().filter(|v| !entries.iter().any(|(e, _)| e == *v)) {
+        let request = storage::with(|d| d.read(&version_path(name, version)))
+            .ok()
+            .and_then(|b| brain::ProgramFile::parse(&b).ok())
+            .and_then(|p| p.history_entries().pop())
+            .map(|(_, r)| r)
+            .unwrap_or_default();
+        say!("  {version:<8} {request}  (saved: restore {name} {version})");
+    }
+}
+
+/// Put back a saved version (`version` = None: the newest older one).
+pub fn restore(name: &str, version: Option<&str>) {
+    let (bytes, program) = match current(name) {
+        Ok(p) => p,
+        Err(e) => return say!("restore: {e}"),
+    };
+    let now = program.info.version.clone();
+    let saved = saved_versions(name);
+    let target = match version {
+        Some(v) => saved.iter().find(|s| s.as_str() == v).cloned(),
+        None => saved.iter().rev().find(|s| version_key(s) < version_key(&now)).cloned(),
+    };
+    let Some(target) = target else {
+        return match version {
+            Some(v) => say!("No saved version {v} of {name}. See: history {name}"),
+            None => say!("{name} {now} has no older version to go back to."),
+        };
+    };
+    if !console::confirm(&format!("Switch {name} from {now} to {target}?"), true) {
+        return say!("Nothing changed.");
+    }
+    let old = match storage::with(|d| d.read(&version_path(name, &target))) {
+        Ok(b) => b,
+        Err(e) => return say!("restore: {e}"),
+    };
+    // Keep the current version too, so you can come back to it.
+    if let Err(e) = save_new_version(name, &bytes, &now, &old) {
+        return say!("restore: {e}");
+    }
+    say!("{name} is now version {target}. ({now} is kept: restore {name} {now})");
+}

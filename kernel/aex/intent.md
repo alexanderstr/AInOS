@@ -18,3 +18,5 @@ Build the SeedOS kernel: the first code that runs after UEFI is gone.
 - Build itself: a request in plain language becomes a program (written by the
   model, checked by the interpreter, approved by the user, saved in /apps as
   an AEX file) that SeedOS remembers and runs again later.
+- Change programs on request: the model rewrites the program, the user sees
+  what changed and approves it, every version is kept (history, undo, restore).

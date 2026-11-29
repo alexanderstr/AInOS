@@ -30,6 +30,12 @@ pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
             "inspect" => inspect(info, arg),
             "apps" => list_apps(),
             "run" => apps::run(arg),
+            "history" => apps::history(arg),
+            "undo" => apps::restore(arg, None),
+            "restore" => match arg.split_once(' ') {
+                Some((name, version)) => apps::restore(name.trim(), Some(version.trim())),
+                None => say!("usage: restore <program> <version>   (see: history <program>)"),
+            },
             "ai" => ai::answer(&mut brain, arg),
             "mem" => mem(info),
             "crash" => crash(),
@@ -42,10 +48,12 @@ pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
 }
 
 fn help() {
-    say!("Just type what you want, e.g.  make me a calculator   or   start calculator");
+    say!("Just type what you want, e.g.  make me a calculator  /  start calculator  /  add powers to the calculator");
     say!("Commands:");
     say!("  apps              list programs (in /apps)     run <name> / <name>  run a program");
     say!("  ai <question>     ask the language model (text answer)");
+    say!("  history <name>    versions of a program        undo <name>    back to the previous version");
+    say!("  restore <name> <version>  put back a saved version");
     say!("  ls [folder]       list files                   cat <file>     show a text file");
     say!("  mkdir <folder>    make a folder                rm <path>      delete a file or empty folder");
     say!("  mv <from> <to>    rename or move               inspect <file> show an AEX file");

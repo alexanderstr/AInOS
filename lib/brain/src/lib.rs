@@ -9,7 +9,7 @@
 //!
 //! The kernel decides; this library only proposes (no saving, no running).
 
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
@@ -28,6 +28,8 @@ pub enum Action {
     Create,
     /// Run this existing program.
     Run(String),
+    /// Change this existing program (write a new version).
+    Change(String),
     /// Just answer with text.
     Answer,
 }
@@ -51,20 +53,24 @@ const ROUTER_PROMPT: &str = "You sort requests for an operating system. Answer w
 const RUN_WORDS: [&str; 8] = ["run", "start", "open", "launch", "play", "use", "show", "load"];
 const CREATE_WORDS: [&str; 7] = ["make", "create", "write", "build", "generate", "code", "develop"];
 const THING_WORDS: [&str; 9] = ["program", "app", "application", "tool", "game", "utility", "calculator", "script", "editor"];
+const CHANGE_WORDS: [&str; 14] = [
+    "add", "change", "fix", "improve", "remove", "update", "modify", "extend", "support", "rename", "replace", "edit",
+    "let", "allow",
+];
 const QUESTION_WORDS: [&str; 12] = ["what", "how", "why", "when", "where", "who", "which", "explain", "is", "are", "can", "does"];
 
 fn router_question(request: &str, apps: &[&str]) -> String {
     let list = if apps.is_empty() { String::from("(none)") } else { apps.join(", ") };
     format!(
         "Request: \"{request}\"\nExisting programs: {list}\n\nWhat should the system do?\n\
-         1. Create a new program\n2. Run an existing program\n3. Answer a question\n\nAnswer with the number only."
+         1. Create a new program\n2. Run an existing program\n3. Answer a question\n4. Change an existing program\n\nAnswer with the number only."
     )
 }
 
 impl Router {
     pub fn new(model: &mut Qwen, tokenizer: &BpeTokenizer) -> Router {
         let session = ChatSession::new(model, tokenizer, ROUTER_PROMPT, |_, _| {});
-        let bias = session.option_scores(model, tokenizer, &router_question("", &[]), 3);
+        let bias = session.option_scores(model, tokenizer, &router_question("", &[]), 4);
         Router { session, bias }
     }
 
@@ -75,10 +81,18 @@ impl Router {
         let lower = request.to_lowercase();
         let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
-        let mentioned = apps.iter().find(|a| words.contains(&a.to_lowercase().as_str()));
+        // A program is mentioned if its name appears, with or without underscores
+        // ("file_manager" matches "file manager").
+        let mentioned = apps.iter().find(|a| {
+            let a = a.to_lowercase();
+            words.contains(&a.as_str()) || (a.contains('_') && lower.contains(&a.replace('_', " "))) || lower.contains(&a)
+        });
 
         // Clear cases need no AI.
         if let Some(app) = mentioned {
+            if has(&CHANGE_WORDS) || (has(&CREATE_WORDS) && !has(&THING_WORDS)) {
+                return sure(Action::Change(app.to_string())); // "add powers to the calculator"
+            }
             if has(&RUN_WORDS) && !has(&CREATE_WORDS) {
                 return sure(Action::Run(app.to_string())); // "start the calculator"
             }
@@ -91,9 +105,10 @@ impl Router {
         }
 
         // Unclear: ask the model, corrected for its built-in bias.
-        let scores = self.session.option_scores(model, tokenizer, &router_question(request, apps), 3);
+        let options = if apps.is_empty() { 3 } else { 4 };
+        let scores = self.session.option_scores(model, tokenizer, &router_question(request, apps), options);
         let mut best = 0;
-        for i in 0..3 {
+        for i in 0..options {
             if scores[i] - self.bias[i] > scores[best] - self.bias[best] {
                 best = i;
             }
@@ -111,6 +126,15 @@ impl Router {
                 Action::Run(apps[pick].to_string())
             }
             1 => Action::Create, // "run" but nothing exists yet
+            3 => match mentioned {
+                Some(app) => Action::Change(app.to_string()),
+                None => {
+                    let options: Vec<String> = apps.iter().take(9).enumerate().map(|(i, a)| format!("{}. {a}", i + 1)).collect();
+                    let q = format!("Request: \"{request}\"\nWhich program should be changed?\n{}\n\nAnswer with the number only.", options.join("\n"));
+                    let pick = self.session.choose(model, tokenizer, &q, options.len());
+                    Action::Change(apps[pick].to_string())
+                }
+            },
             _ => Action::Answer,
         })
     }
@@ -169,7 +193,8 @@ pub enum Progress<'a> {
     Retry { attempt: u32, error: &'a str },
 }
 
-const MAX_ANSWER: usize = 1200;
+/// Longest answer the builder accepts, in tokens (~250 lines of code).
+const MAX_ANSWER: usize = 3000;
 
 impl Builder {
     pub fn new(model: &mut Qwen, tokenizer: &BpeTokenizer) -> Builder {
@@ -190,10 +215,51 @@ impl Builder {
         max_attempts: u32,
         mut report: impl FnMut(Progress) -> bool,
     ) -> Result<Program, String> {
-        let mut question = format!("Write a SeedOS program: {request}");
+        let task = format!("Write a SeedOS program: {request}");
+        self.attempts(model, tokenizer, sampler, task.clone(), task, max_attempts, &mut report)
+    }
+
+    /// Write a new version of an existing program: the model gets the current
+    /// code and what it does, and writes the complete updated program.
+    #[allow(clippy::too_many_arguments)]
+    pub fn change_program(
+        &self,
+        model: &mut Qwen,
+        tokenizer: &BpeTokenizer,
+        sampler: &mut Sampler,
+        source: &str,
+        intent: &str,
+        request: &str,
+        max_attempts: u32,
+        mut report: impl FnMut(Progress) -> bool,
+    ) -> Result<Program, String> {
+        let task = format!(
+            "Here is a SeedOS program. What it does: {}\n\n```python\n{}\n```\n\nChange it: {request}\n\
+             Keep everything else working. Reply with the complete updated program in one ```python code block.",
+            intent.trim(),
+            source.trim_end()
+        );
+        let again = format!("Change this SeedOS program ({}): {request}", intent.trim());
+        self.attempts(model, tokenizer, sampler, task, again, max_attempts, &mut report)
+    }
+
+    /// Ask, check (syntax + trial run), and on failure ask again with the error.
+    #[allow(clippy::too_many_arguments)]
+    fn attempts(
+        &self,
+        model: &mut Qwen,
+        tokenizer: &BpeTokenizer,
+        sampler: &mut Sampler,
+        first: String,
+        again: String,
+        max_attempts: u32,
+        report: &mut impl FnMut(Progress) -> bool,
+    ) -> Result<Program, String> {
+        let request = again.as_str();
+        let mut question = first;
         let mut last_error = String::new();
         for attempt in 1..=max_attempts {
-            let answer = match self.generate(model, tokenizer, sampler, &question, &mut report) {
+            let answer = match self.generate(model, tokenizer, sampler, &question, report) {
                 Answer::Stopped => return Err(String::from("stopped")),
                 Answer::Looped(text) => {
                     last_error = String::from("the answer started repeating itself");
@@ -202,7 +268,7 @@ impl Builder {
                     }
                     let _ = text;
                     question = format!(
-                        "Write a SeedOS program: {request}\nYour last answer got stuck repeating itself. \
+                        "{request}\nYour last answer got stuck repeating itself. \
                          Write a shorter program, without comments, in one ```python code block."
                     );
                     continue;
@@ -214,7 +280,7 @@ impl Builder {
                 if !report(Progress::Retry { attempt, error: &last_error }) {
                     return Err(String::from("stopped"));
                 }
-                question = format!("Write a SeedOS program: {request}\nReply with the program in one ```python code block.");
+                question = format!("{request}\nReply with the complete program in one ```python code block.");
                 continue;
             };
             match script::check(&code).and_then(|()| trial_run(&code)) {
@@ -225,7 +291,7 @@ impl Builder {
                         return Err(String::from("stopped"));
                     }
                     question = format!(
-                        "This SeedOS program has an error: {last_error}\nRemember: only import math, random, time, sys, string; no classes.\n\
+                        "This SeedOS program has an error: {last_error}\nRemember: only import math, random, time, sys, string, os; no classes.\n\
                          Fix it and reply with the complete program in one ```python code block.\n\n```python\n{code}\n```"
                     );
                 }
@@ -374,22 +440,190 @@ pub struct ProgramInfo {
     pub requires: Vec<String>,
 }
 
+/// Text that is safe inside a TOML "string".
+fn toml_text(s: &str) -> String {
+    s.replace('\\', "/").replace('"', "'").replace('\n', " ")
+}
+
+/// One HISTORY entry: which version, made from what, by which request.
+pub fn history_entry(version: &str, parent: &str, request: &str, summary: &str) -> String {
+    format!(
+        "[[history]]\nversion = \"{version}\"\nparent  = \"{}\"\nprompts = [\"{}\"]\nsummary = \"{}\"\n",
+        toml_text(parent),
+        toml_text(request),
+        toml_text(summary)
+    )
+}
+
+/// "1.2.3" → "1.3.0" (a change request adds a feature: minor version up).
+pub fn next_version(v: &str) -> String {
+    let mut parts = v.split('.').filter_map(|p| p.trim().parse::<u32>().ok());
+    let (major, minor) = (parts.next().unwrap_or(1), parts.next().unwrap_or(0));
+    format!("{major}.{}.0", minor + 1)
+}
+
+/// Short fingerprint of a file's bytes (FNV-1a, 64 bit) — identifies the
+/// exact parent version in the history.
+pub fn fingerprint(bytes: &[u8]) -> String {
+    let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("fnv64:{h:016x}")
+}
+
+/// Everything that goes into a program's AEX file.
+pub struct ProgramSpec<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    /// One line for listings (the original request).
+    pub summary: &'a str,
+    /// What the program does now (original request + accepted changes).
+    pub intent: &'a str,
+    /// The whole HISTORY section (all entries).
+    pub history: &'a str,
+    pub source: &'a str,
+    pub built_by: &'a str,
+    pub requires: &'a [&'a str],
+}
+
 /// Package a program: MANIFEST + INTENT + HISTORY + SOURCE (no machine code).
-pub fn program_aex(name: &str, request: &str, source: &str, built_by: &str, requires: &[&str]) -> Vec<u8> {
-    let summary = request.replace('"', "'");
-    let requires: Vec<String> = requires.iter().map(|r| format!("\"{r}\"")).collect();
-    let requires = requires.join(", ");
+pub fn build_aex(p: &ProgramSpec) -> Vec<u8> {
+    let requires: Vec<String> = p.requires.iter().map(|r| format!("\"{r}\"")).collect();
     let manifest = format!(
-        "name     = \"{name}\"\nkind     = \"program\"\nversion  = \"1.0.0\"\nruntime  = \"seed-python\"\n\
-         summary  = \"{summary}\"\nrequires = [{requires}]\n\n[origin]\nbuilt_by = \"{built_by}\"\napproved = true\n"
+        "name     = \"{}\"\nkind     = \"program\"\nversion  = \"{}\"\nruntime  = \"seed-python\"\n\
+         summary  = \"{}\"\nrequires = [{}]\n\n[origin]\nbuilt_by = \"{}\"\napproved = true\n",
+        p.name,
+        p.version,
+        toml_text(p.summary),
+        requires.join(", "),
+        toml_text(p.built_by)
     );
-    let history = format!("[[history]]\nversion = \"1.0.0\"\nparent  = \"none\"\nprompts = [\"{summary}\"]\nsummary = \"Created.\"\n");
     let mut b = aex::Builder::new(aex::kind::PROGRAM, 0, 0, 0);
     b.add(aex::section::MANIFEST, aex::arch::ANY, manifest.into_bytes());
-    b.add(aex::section::INTENT, aex::arch::ANY, format!("{request}\n").into_bytes());
-    b.add(aex::section::HISTORY, aex::arch::ANY, history.into_bytes());
-    b.add(aex::section::SOURCE, aex::arch::ANY, source.as_bytes().to_vec());
+    b.add(aex::section::INTENT, aex::arch::ANY, p.intent.as_bytes().to_vec());
+    b.add(aex::section::HISTORY, aex::arch::ANY, p.history.as_bytes().to_vec());
+    b.add(aex::section::SOURCE, aex::arch::ANY, p.source.as_bytes().to_vec());
     b.build()
+}
+
+/// A brand-new program, version 1.0.0.
+pub fn program_aex(name: &str, request: &str, source: &str, built_by: &str, requires: &[&str]) -> Vec<u8> {
+    build_aex(&ProgramSpec {
+        name,
+        version: "1.0.0",
+        summary: request,
+        intent: &format!("{request}\n"),
+        history: &history_entry("1.0.0", "none", request, "Created."),
+        source,
+        built_by,
+        requires,
+    })
+}
+
+/// The parts of an existing program file we need to change it.
+pub struct ProgramFile {
+    pub info: ProgramInfo,
+    pub intent: String,
+    pub history: String,
+    pub source: String,
+}
+
+impl ProgramFile {
+    pub fn parse(bytes: &[u8]) -> Result<ProgramFile, &'static str> {
+        let a = aex::Aex::parse(bytes)?;
+        if a.header.kind != aex::kind::PROGRAM {
+            return Err("not a program");
+        }
+        let text = |k| String::from(a.text(k).unwrap_or(""));
+        Ok(ProgramFile {
+            info: ProgramInfo::from_manifest(a.text(aex::section::MANIFEST).unwrap_or("")),
+            intent: text(aex::section::INTENT),
+            history: text(aex::section::HISTORY),
+            source: text(aex::section::SOURCE),
+        })
+    }
+
+    /// The versions recorded in HISTORY: (version, request).
+    pub fn history_entries(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut version = String::new();
+        for line in self.history.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("version") {
+                version = v.trim_start_matches([' ', '=']).trim().trim_matches('"').into();
+            } else if let Some(p) = line.strip_prefix("prompts") {
+                let p = p.trim_start_matches([' ', '=']).trim().trim_matches(|c| c == '[' || c == ']');
+                let first = p.split("\", \"").next().unwrap_or("").trim_matches('"');
+                out.push((version.clone(), String::from(first)));
+            }
+        }
+        out
+    }
+}
+
+/// The next version of a program: same name, version up, intent and history
+/// extended, parent = the old file's version and fingerprint.
+/// Returns (file bytes, new version).
+pub fn new_version_aex(old_bytes: &[u8], request: &str, new_source: &str, built_by: &str, requires: &[&str]) -> Result<(Vec<u8>, String), &'static str> {
+    let old = ProgramFile::parse(old_bytes)?;
+    let old_version = if old.info.version.is_empty() { String::from("1.0.0") } else { old.info.version.clone() };
+    let version = next_version(&old_version);
+    let parent = format!("{} {old_version} ({})", old.info.name, fingerprint(old_bytes));
+    let intent = format!("{}\n- {}\n", old.intent.trim_end(), request.trim());
+    let history = format!("{}\n\n{}", old.history.trim_end(), history_entry(&version, &parent, request, "Changed."));
+    let bytes = build_aex(&ProgramSpec {
+        name: &old.info.name,
+        version: &version,
+        summary: &old.info.summary,
+        intent: &intent,
+        history: &history,
+        source: new_source,
+        built_by,
+        requires,
+    });
+    Ok((bytes, version))
+}
+
+// ---------------------------------------------------------------------------
+// Diff: which lines changed between two versions
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq)]
+pub enum DiffLine<'a> {
+    Same(&'a str),
+    Added(&'a str),
+    Removed(&'a str),
+}
+
+/// Line-by-line difference (longest common subsequence).
+pub fn diff<'a>(old: &'a str, new: &'a str) -> Vec<DiffLine<'a>> {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let (n, m) = (a.len(), b.len());
+    // lcs[i][j] = length of the longest common part of a[i..] and b[j..]
+    let mut lcs = alloc::vec![0u32; (n + 1) * (m + 1)];
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[at(i, j)] = if a[i] == b[j] { lcs[at(i + 1, j + 1)] + 1 } else { lcs[at(i + 1, j)].max(lcs[at(i, j + 1)]) };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push(DiffLine::Same(a[i]));
+            i += 1;
+            j += 1;
+        } else if lcs[at(i + 1, j)] >= lcs[at(i, j + 1)] {
+            out.push(DiffLine::Removed(a[i]));
+            i += 1;
+        } else {
+            out.push(DiffLine::Added(b[j]));
+            j += 1;
+        }
+    }
+    out.extend(a[i..].iter().map(|l| DiffLine::Removed(l)));
+    out.extend(b[j..].iter().map(|l| DiffLine::Added(l)));
+    out
 }
 
 impl ProgramInfo {
@@ -416,5 +650,50 @@ impl ProgramInfo {
                 .filter(|s| !s.is_empty())
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        assert_eq!(next_version("1.0.0"), "1.1.0");
+        assert_eq!(next_version("1.4.2"), "1.5.0");
+        assert_eq!(next_version(""), "1.1.0");
+    }
+
+    #[test]
+    fn line_diff() {
+        let old = "a\nb\nc\nd";
+        let new = "a\nB\nc\nd\ne";
+        let d = diff(old, new);
+        assert_eq!(
+            d,
+            [DiffLine::Same("a"), DiffLine::Removed("b"), DiffLine::Added("B"), DiffLine::Same("c"), DiffLine::Same("d"), DiffLine::Added("e")]
+        );
+    }
+
+    #[test]
+    fn create_then_change() {
+        let v1 = program_aex("calc", "make me a calculator", "print('v1')\n", "test", &["console"]);
+        let (v2, version) = new_version_aex(&v1, "add \"powers\" with ^", "print('v2')\n", "test", &["console", "files"]).unwrap();
+        assert_eq!(version, "1.1.0");
+        let p = ProgramFile::parse(&v2).unwrap();
+        assert_eq!(p.info.name, "calc");
+        assert_eq!(p.info.version, "1.1.0");
+        assert_eq!(p.info.summary, "make me a calculator");
+        assert_eq!(p.info.requires, ["console", "files"]);
+        assert_eq!(p.source, "print('v2')\n");
+        assert_eq!(p.intent, "make me a calculator\n- add \"powers\" with ^\n");
+        assert_eq!(
+            p.history_entries(),
+            [("1.0.0".into(), "make me a calculator".into()), ("1.1.0".into(), "add 'powers' with ^".into())]
+        );
+        assert!(p.history.contains(&format!("parent  = \"calc 1.0.0 ({})\"", fingerprint(&v1))));
+        // A third version builds on the second.
+        let (_, v3) = new_version_aex(&v2, "add square roots", "print('v3')\n", "test", &["console"]).unwrap();
+        assert_eq!(v3, "1.2.0");
     }
 }

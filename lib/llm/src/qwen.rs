@@ -17,9 +17,10 @@ use crate::transformer::softmax;
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// KV-cache length cap: the model supports 32K tokens, but that cache
-/// would need ~800 MB. 2048 tokens needs ~50 MB.
-pub const MAX_CONTEXT: usize = 2048;
+/// KV-cache length cap. The models support 32K tokens, but the cache grows
+/// with it: at 4096 tokens it is ~120 MB (1.5B) to ~300 MB (3B) — enough to
+/// hold an existing program plus its rewritten version.
+pub const MAX_CONTEXT: usize = 4096;
 
 #[derive(Clone, Copy, Debug)]
 pub struct QwenConfig {
