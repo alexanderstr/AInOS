@@ -28,8 +28,8 @@ struct Frame {
     globals: Vec<Name>,
 }
 
-const BUILTINS: [&str; 44] = [
-    "print", "input", "len", "int", "float", "str", "bool", "range", "abs", "min", "max", "sum", "round", "sorted",
+pub(crate) const BUILTINS: [&str; 45] = [
+    "print", "input", "eval", "len", "int", "float", "str", "bool", "range", "abs", "min", "max", "sum", "round", "sorted",
     "reversed", "list", "dict", "enumerate", "zip", "ord", "chr", "isinstance", "any", "all", "repr", "type",
     "Exception", "ValueError", "TypeError", "ZeroDivisionError", "IndexError", "KeyError", "RuntimeError",
     "NameError", "KeyboardInterrupt", "tuple",
@@ -652,6 +652,19 @@ impl<'h> Interp<'h> {
             },
             "str" => Value::str(&args.first().map(|v| v.display()).unwrap_or_default()),
             "repr" => Value::str(&arg(0)?.repr()),
+            // eval("2 + 3 * 4"): work out ONE expression (what calculators need).
+            // It runs in this same interpreter, so it can't do anything the
+            // program couldn't do anyway; statements (import, x = 1) aren't allowed.
+            "eval" => {
+                let text = match arg(0)? {
+                    Value::Str(s) => s,
+                    v => return Err(self.err("TypeError", &format!("eval() needs a string, not {}", v.type_name()))),
+                };
+                let expr = crate::parser::parse_expression(text.trim())
+                    .map_err(|e| self.err("SyntaxError", &format!("invalid expression: {}", e.message)))?;
+                let mut frame = None;
+                self.eval(&expr, &mut frame)?
+            }
             "bool" => Value::Bool(args.first().is_some_and(|v| v.truthy())),
             "type" => Value::str(arg(0)?.type_name()),
             "range" => {

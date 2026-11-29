@@ -331,3 +331,51 @@ fn files_need_permission() {
     // Pure path helpers need no permission.
     assert_eq!(output("import os\nprint(os.path.join('a', 'b'))", &[]), "a/b\n");
 }
+
+#[test]
+fn missing_import_found_before_running() {
+    // The use is after input(), where a test run would stop.
+    let src = "x = input('move: ')\nif x == 'w':\n    print(random.randint(1, 6))\n";
+    let e = crate::check(src).unwrap_err();
+    assert_eq!(e.line, 3);
+    assert!(e.to_string().contains("import random"), "{e}");
+    // Imported (any style) or the program's own name: fine.
+    assert!(crate::check(&alloc::format!("import random\n{src}")).is_ok());
+    assert!(crate::check("import random as r\nprint(r.random())\n").is_ok());
+    assert!(crate::check("from random import randint\nprint(randint(1, 2))\n").is_ok());
+    assert!(crate::check("def f(time):\n    return time + 1\nprint(f(1))\n").is_ok());
+    assert!(crate::check("string = 'abc'\nprint(string.upper())\n").is_ok());
+    // `from math import sqrt` doesn't make `math` itself usable.
+    assert!(crate::check("from math import sqrt\nprint(math.pi)\n").is_err());
+}
+
+#[test]
+fn missing_argument_says_how_to_call() {
+    let out = output("import random\nprint(random.randint(6))\n", &[]);
+    assert!(out.contains("random.randint() got 1 argument; use random.randint(low, high)"), "{out}");
+}
+
+#[test]
+fn eval_works_out_expressions() {
+    let src = "e = input('> ')\ntry:\n    print(eval(e))\nexcept ZeroDivisionError:\n    print('div by zero')\nexcept Exception as err:\n    print('bad:', err)\n";
+    assert_eq!(output(src, &["2 + 3 * 4"]), "> 2 + 3 * 4\n14\n");
+    assert_eq!(output(src, &["2**10"]), "> 2**10\n1024\n");
+    assert_eq!(output(src, &["(1+2)/4"]), "> (1+2)/4\n0.75\n");
+    assert_eq!(output(src, &["1/0"]), "> 1/0\ndiv by zero\n");
+    assert!(output(src, &["2 +"]).contains("bad:"));
+    assert!(output(src, &["x = 1"]).contains("bad:"));
+}
+
+#[test]
+fn unknown_names_found_before_running() {
+    let e = crate::check("x = input()\nprint(exec(x))\n").unwrap_err();
+    assert!(e.to_string().contains("'exec' is not defined"), "{e}");
+    assert!(crate::check("x = input()\nprint(eval(x))\n").is_ok());
+    assert!(crate::check("def main():\n    helper()\ndef helper():\n    print(1)\nif __name__ == '__main__':\n    main()\n").is_ok());
+    assert!(crate::check("try:\n    pass\nexcept Exception as e:\n    print(e)\n").is_ok());
+    for src in ["print([x * 2 for x in range(3)])\n", "f = lambda a: a + 1\nprint(f(1))\n"] {
+        if let Err(e) = crate::check(src) {
+            panic!("{src:?}: {e}");
+        }
+    }
+}

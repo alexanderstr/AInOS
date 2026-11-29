@@ -21,6 +21,7 @@
 extern crate alloc;
 
 pub mod ast;
+mod names;
 mod interp;
 mod lexer;
 mod library;
@@ -104,8 +105,12 @@ impl core::fmt::Display for Error {
 }
 
 /// Check that a program is valid, without running it.
+/// Also catches names that don't exist anywhere (a function SeedOS Python
+/// doesn't have, a module used without `import`), even in code a test run
+/// wouldn't reach.
 pub fn check(source: &str) -> Result<(), Error> {
-    parser::parse(source).map(|_| ())
+    let program = parser::parse(source)?;
+    names::check(&program)
 }
 
 /// Default limit on program steps (protects against endless loops).

@@ -111,9 +111,36 @@ pub(crate) fn module(name: &str) -> Option<&'static str> {
     ALL_MODULES.iter().copied().find(|m| *m == name)
 }
 
+/// How the common module functions are called, for clearer error messages
+/// (the builder sends these to the model, which then fixes its code).
+const SIGNATURES: &[(&str, &str)] = &[
+    ("random.randint", "random.randint(low, high) - two whole numbers, e.g. random.randint(1, 6)"),
+    ("random.uniform", "random.uniform(low, high)"),
+    ("random.randrange", "random.randrange(stop) or random.randrange(start, stop) or random.randrange(start, stop, step)"),
+    ("random.choice", "random.choice(list) - e.g. random.choice([-1, 1])"),
+    ("random.sample", "random.sample(list, count)"),
+    ("random.shuffle", "random.shuffle(list)"),
+    ("math.pow", "math.pow(x, y)"),
+    ("math.hypot", "math.hypot(x, y)"),
+    ("math.gcd", "math.gcd(a, b)"),
+    ("math.copysign", "math.copysign(x, y)"),
+    ("math.fmod", "math.fmod(x, y)"),
+    ("math.isclose", "math.isclose(a, b)"),
+    ("time.sleep", "time.sleep(seconds)"),
+];
+
+/// "random.randint() got 1 argument; use random.randint(low, high) ..."
+fn missing_argument(func: &str, given: usize) -> String {
+    let s = if given == 1 { "" } else { "s" };
+    match SIGNATURES.iter().find(|(name, _)| *name == func) {
+        Some((_, how)) => format!("{func}() got {given} argument{s}; use {how}"),
+        None => format!("{func}() is missing an argument (got {given})"),
+    }
+}
+
 impl Interp<'_> {
     fn float_arg(&self, args: &[Value], i: usize, func: &str) -> R<f64> {
-        let v = args.get(i).ok_or_else(|| self.err("TypeError", &format!("{func}() is missing an argument")))?;
+        let v = args.get(i).ok_or_else(|| self.err("TypeError", &missing_argument(func, args.len())))?;
         number(v).ok_or_else(|| self.err("TypeError", &format!("{func}() must be a number, not {}", v.type_name())))
     }
 
@@ -123,7 +150,7 @@ impl Interp<'_> {
             Some(Value::Bool(b)) => Ok(*b as i64),
             Some(Value::Float(f)) if libm::trunc(*f) == *f => Ok(*f as i64),
             Some(v) => Err(self.err("TypeError", &format!("{func}() needs a whole number, not {}", v.type_name()))),
-            None => Err(self.err("TypeError", &format!("{func}() is missing an argument"))),
+            None => Err(self.err("TypeError", &missing_argument(func, args.len()))),
         }
     }
 
@@ -401,7 +428,7 @@ impl Interp<'_> {
         match args.get(i) {
             Some(Value::Str(s)) => Ok(s.clone()),
             Some(v) => Err(self.err("TypeError", &format!("{func}() needs a string, not {}", v.type_name()))),
-            None => Err(self.err("TypeError", &format!("{func}() is missing an argument"))),
+            None => Err(self.err("TypeError", &missing_argument(func, args.len()))),
         }
     }
 

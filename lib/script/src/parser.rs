@@ -27,6 +27,22 @@ pub fn parse(src: &str) -> Result<Vec<Stmt>, Error> {
     Ok(program)
 }
 
+/// Parse a single expression, e.g. "2 + 3 * 4" (for `eval`).
+pub fn parse_expression(src: &str) -> Result<Expr, Error> {
+    let tokens = tokenize(src)?;
+    let mut p = Parser { tokens, pos: 0 };
+    while p.eat(&Tok::Newline) {}
+    if p.at(&Tok::Eof) {
+        return Err(Error::syntax(1, "empty expression"));
+    }
+    let e = p.expr()?;
+    while p.eat(&Tok::Newline) {}
+    if !p.at(&Tok::Eof) {
+        return Err(Error::syntax(1, "only one expression is allowed"));
+    }
+    Ok(e)
+}
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -413,7 +429,7 @@ impl Parser {
                 return Err(self.error("*args / **kwargs are not supported"));
             }
             params.push(self.name()?);
-            if self.eat_op(":") && end == ")" {
+            if end == ")" && self.eat_op(":") {
                 self.expr()?; // type hint: ignored
             }
             if self.eat_op("=") {

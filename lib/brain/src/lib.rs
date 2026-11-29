@@ -82,10 +82,12 @@ impl Router {
         let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
         // A program is mentioned if its name appears, with or without underscores
-        // ("file_manager" matches "file manager").
+        // ("file_manager" matches "file manager" and "filemanager").
         let mentioned = apps.iter().find(|a| {
             let a = a.to_lowercase();
-            words.contains(&a.as_str()) || (a.contains('_') && lower.contains(&a.replace('_', " "))) || lower.contains(&a)
+            words.contains(&a.as_str())
+                || (a.contains('_') && (lower.contains(&a.replace('_', " ")) || words.contains(&a.replace('_', "").as_str())))
+                || lower.contains(&a)
         });
 
         // Clear cases need no AI.
