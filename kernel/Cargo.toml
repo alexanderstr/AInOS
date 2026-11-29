@@ -12,6 +12,7 @@ script = { path = "../lib/script" }
 brain = { path = "../lib/brain" }
 gfx = { path = "../lib/gfx" }
 llm = { path = "../lib/llm" }
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp", "socket-dhcpv4", "socket-dns"] }
 
 [profile.dev]
 panic = "abort"

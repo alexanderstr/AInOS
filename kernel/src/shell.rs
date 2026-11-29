@@ -2,7 +2,7 @@
 //! hand it to the AI as a plain-language request.
 
 use crate::ai::{self, Brain};
-use crate::{apps, clock, console, heap, net, rng, storage};
+use crate::{apps, clock, console, heap, net, rng, storage, tcpip};
 use aex::Aex;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -41,6 +41,9 @@ pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
             "date" => date(),
             "random" => random(),
             "net" => network(),
+            "ping" => ping(arg),
+            "resolve" => resolve(arg),
+            "http" => http(arg),
             "crash" => crash(),
             // A program's name runs it: "calculator"
             name if arg.is_empty() && storage::with(|d| Ok(d.exists(&apps::path_of(name)))).unwrap_or(false) => apps::run(name),
@@ -62,7 +65,8 @@ fn help() {
     say!("  mv <from> <to>    rename or move               inspect <file> show an AEX file");
     say!("  boot              files preloaded at boot      mem            memory map and heap");
     say!("  date              the date and time (UTC)      random         random numbers from the Mac");
-    say!("  net               network card: test it, show packet counts");
+    say!("  net               network: address, packets    ping <host>    is it there? (4 pings)");
+    say!("  resolve <name>    name → IP address (DNS)      http <host>[/path]  fetch a web page (plain HTTP)");
     say!("  clear             clear the screen             crash          test the crash handler");
     say!("In a program: type quit (or press Ctrl-C) to go back to seed>.");
 }
@@ -90,18 +94,67 @@ fn network() {
         return say!("net: no network card (virtio-net) found");
     };
     say!("Network card: virtio-net, MAC {}", net::format_mac(&mac));
-    // Test: ask "who has 10.0.2.2?" (QEMU's pretend router) and wait for its answer.
-    let start = crate::timer::ticks();
-    match net::arp_lookup([10, 0, 2, 2], 2.0) {
-        Some(who) => say!(
-            "Test: asked \"who has 10.0.2.2?\" - the router answered: {} ({:.1} ms)",
-            net::format_mac(&who),
-            crate::timer::seconds_since(start) * 1000.0
-        ),
-        None => say!("Test: asked \"who has 10.0.2.2?\" - no answer within 2 seconds"),
-    }
+    say!("Network: {}", tcpip::describe());
     if let Some(s) = net::stats() {
         say!("Packets: {} sent ({} bytes), {} received ({} bytes)", s.sent, s.bytes_sent, s.received, s.bytes_received);
+    }
+}
+
+fn ping(host: &str) {
+    if host.is_empty() {
+        return say!("usage: ping <host>      e.g. ping 10.0.2.2  /  ping example.com");
+    }
+    let ip = match tcpip::resolve(host) {
+        Ok(ip) => ip,
+        Err(e) => return say!("ping: {host}: {e}"),
+    };
+    say!("Pinging {host} ({ip})...");
+    for seq in 1..=4 {
+        match tcpip::ping(ip, seq, 2.0) {
+            Ok(ms) => say!("  reply {seq} from {ip}: {ms:.1} ms"),
+            Err(e) if e == "stopped" => return say!("  stopped"),
+            Err(e) => say!("  ping {seq}: {e}"),
+        }
+    }
+}
+
+fn resolve(name: &str) {
+    if name.is_empty() {
+        return say!("usage: resolve <name>   e.g. resolve api.anthropic.com");
+    }
+    let start = crate::timer::ticks();
+    match tcpip::resolve(name) {
+        Ok(ip) => say!("{name} → {ip}   ({:.0} ms)", crate::timer::seconds_since(start) * 1000.0),
+        Err(e) => say!("resolve: {name}: {e}"),
+    }
+}
+
+/// http example.com/some/page — shows the answer's first lines and its size.
+fn http(arg: &str) {
+    let url = arg.trim_start_matches("http://");
+    if url.is_empty() {
+        return say!("usage: http <host>[/path]   e.g. http example.com");
+    }
+    let (host, path) = match url.find('/') {
+        Some(i) => (&url[..i], &url[i..]),
+        None => (url, "/"),
+    };
+    let start = crate::timer::ticks();
+    let mut shown = 0;
+    const SHOW: usize = 1200; // print the start of the answer, then just count
+    let result = tcpip::http_get(host, path, |data| {
+        if shown < SHOW {
+            let part = &data[..data.len().min(SHOW - shown)];
+            console::print(&String::from_utf8_lossy(part).replace('\r', ""));
+            shown += part.len();
+        }
+    });
+    if shown >= SHOW {
+        console::print("\n[...]");
+    }
+    match result {
+        Ok(total) => say!("\n--- {total} bytes from {host} in {:.0} ms", crate::timer::seconds_since(start) * 1000.0),
+        Err(e) => say!("\nhttp: {host}: {e}"),
     }
 }
 

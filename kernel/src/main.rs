@@ -34,6 +34,7 @@ mod rng;
 mod shell;
 mod smp;
 mod storage;
+mod tcpip;
 mod timer;
 mod uart;
 mod virtio;
@@ -94,6 +95,11 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     let disk = storage::init();
     let random = rng::init();
     let network = net::init();
+    // Ask QEMU's router for an IP address (DHCP) — usually takes a few ms.
+    let address = match network {
+        Some(_) if tcpip::init() => Some(tcpip::wait_for_address(3.0)),
+        _ => None,
+    };
 
     // Finish the boot splash: start the language model while it's visible.
     let brain = ai::start(info);
@@ -115,7 +121,14 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     }
     say!("Random numbers: {}.", if random { "virtio-rng (from the Mac)" } else { "none (no virtio-rng device)" });
     match network {
-        Some(mac) => say!("Network card: virtio-net, MAC {}.", net::format_mac(&mac)),
+        Some(mac) => {
+            say!("Network card: virtio-net, MAC {}.", net::format_mac(&mac));
+            match address {
+                Some(Ok(_)) => say!("Network: {} (from DHCP).", tcpip::describe()),
+                Some(Err(e)) => say!("Network: no IP address ({e})."),
+                None => say!("Network: not started."),
+            }
+        }
         None => say!("Network card: none (no virtio-net device)."),
     }
     ai::describe(&brain);
