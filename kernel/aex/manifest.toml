@@ -1,6 +1,6 @@
 name     = "seed.kernel"
 kind     = "kernel"
-version  = "0.5.0"
+version  = "0.6.0"
 arch     = "aarch64"
 summary  = "SeedOS core kernel: owns the machine after UEFI exits; console, data disk, programs, built-in coding LLM that writes programs."
 
@@ -14,10 +14,11 @@ requires = [
   "boot.info",          # memory map + preloaded files, from the loader
   "boot.framebuffer",   # optional: screen
   "device.pl011",       # serial port at boot.info.uart_base
+  "device.virtio-input", # optional: keyboard + tablet (mouse) in the QEMU window
 ]
 
 [origin]
 built_by = "Claude Opus 5.5, with human approval"
-built_at = "2026-11-28"
-parent   = "seed.kernel 0.4.0"
+built_at = "2026-11-29"
+parent   = "seed.kernel 0.5.0"
 approved = true

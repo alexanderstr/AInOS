@@ -209,7 +209,9 @@ fn find_framebuffer(boot: *mut BootServices) -> Option<Framebuffer> {
         if ((*boot).locate_protocol)(&GRAPHICS_OUTPUT_GUID, null_mut(), &mut gop) != SUCCESS {
             return None;
         }
-        let mode = &*(*(gop as *mut GraphicsOutput)).mode;
+        let gop = gop as *mut GraphicsOutput;
+        pick_screen_mode(gop);
+        let mode = &*(*gop).mode;
         let info = &*mode.info;
         let format = match info.pixel_format {
             0 => bootinfo::PIXEL_RGBX,
@@ -223,6 +225,34 @@ fn find_framebuffer(boot: *mut BootServices) -> Option<Framebuffer> {
             stride: info.pixels_per_scan_line,
             format,
         })
+    }
+}
+
+/// The biggest screen mode up to this size (fits a laptop's QEMU window).
+const MAX_SCREEN: (u32, u32) = (1280, 800);
+
+/// The firmware usually starts at 800×600. Switch to the biggest mode it
+/// offers that fits in MAX_SCREEN, so the graphic shell has room.
+unsafe fn pick_screen_mode(gop: *mut GraphicsOutput) {
+    unsafe {
+        let mut best: Option<(u32, u32)> = None; // (mode, pixels)
+        for m in 0..(*(*gop).mode).max_mode {
+            let mut size = 0usize;
+            let mut info: *mut GraphicsModeInfo = null_mut();
+            if ((*gop).query_mode)(gop, m, &mut size, &mut info) != SUCCESS || info.is_null() {
+                continue;
+            }
+            let i = &*info;
+            let usable = i.pixel_format <= 1 && i.width <= MAX_SCREEN.0 && i.height <= MAX_SCREEN.1;
+            if usable && best.is_none_or(|(_, px)| i.width * i.height > px) {
+                best = Some((m, i.width * i.height));
+            }
+        }
+        if let Some((m, _)) = best {
+            if m != (*(*gop).mode).mode {
+                ((*gop).set_mode)(gop, m);
+            }
+        }
     }
 }
 

@@ -9,7 +9,10 @@ ExitBootServices, and jumps to `_start` with the BootInfo address in x0.
 | File | Job |
 |---|---|
 | main.rs | entry point, shell commands |
-| console.rs | text to serial + screen, line input from serial |
+| console.rs | text to serial + screen; line input from serial and the window keyboard; plain text console (fallback) |
+| desktop.rs | the graphic shell: chat, input box, tabs, app panel, focus, mouse |
+| canvas.rs | drawing: back buffer, clipping, dirty-rectangle flush, mouse pointer |
+| input.rs | virtio-input: keyboard (US layout) and tablet (absolute mouse) |
 | uart.rs | PL011 serial port driver |
 | heap.rs | bump allocator over the largest free memory region |
 | exceptions.rs | vector table + crash report |
@@ -21,4 +24,4 @@ ai, ls, cat, inspect, mem, clear, crash, echo, help.
 
 ## Limits (v0.1)
 Extra cores only run LLM work, interrupts off, memory is only freed for the latest allocation,
-input only from the serial port, device addresses fixed for QEMU's `virt` machine.
+one app at a time in the graphic shell (the chat waits while an app waits for input), device addresses fixed for QEMU's `virt` machine.

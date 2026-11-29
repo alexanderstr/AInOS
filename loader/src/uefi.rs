@@ -156,8 +156,10 @@ pub const GRAPHICS_OUTPUT_GUID: Guid =
 
 #[repr(C)]
 pub struct GraphicsOutput {
-    _query_mode: usize,
-    _set_mode: usize,
+    /// Describe screen mode number `mode` (size, pixel format).
+    pub query_mode: extern "efiapi" fn(*mut GraphicsOutput, mode: u32, size: *mut usize, info: *mut *mut GraphicsModeInfo) -> usize,
+    /// Switch the screen to mode number `mode`.
+    pub set_mode: extern "efiapi" fn(*mut GraphicsOutput, mode: u32) -> usize,
     _blt: usize,
     pub mode: *mut GraphicsMode,
 }

@@ -11,7 +11,8 @@
 //!   device), used ring (requests the device finished).
 //!
 //! This file has the shared parts (Device, Queue) and the disk driver
-//! (VirtioBlk). rng.rs is the random number device, net.rs the network card.
+//! (VirtioBlk). rng.rs is the random number device, net.rs the network card,
+//! input.rs the keyboard and mouse.
 
 use crate::timer;
 use alloc::boxed::Box;
@@ -27,6 +28,7 @@ const MMIO_STRIDE: usize = 0x200;
 pub const NETWORK: u32 = 1;
 pub const BLOCK: u32 = 2;
 pub const ENTROPY: u32 = 4;
+pub const INPUT: u32 = 18; // keyboard, mouse, tablet
 
 // Register offsets (virtio-mmio version 2).
 const MAGIC: usize = 0x000; // "virt"
@@ -140,6 +142,12 @@ impl Device {
     /// Read one byte of the device-specific settings (e.g. a MAC address).
     pub fn config_byte(&self, off: usize) -> u8 {
         unsafe { read_volatile((self.base + CONFIG + off) as *const u8) }
+    }
+
+    /// Write one byte of the device-specific settings (virtio-input uses this
+    /// to choose which information the settings area shows).
+    pub fn set_config_byte(&self, off: usize, v: u8) {
+        unsafe { write_volatile((self.base + CONFIG + off) as *mut u8, v) }
     }
 }
 

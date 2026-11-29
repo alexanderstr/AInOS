@@ -77,12 +77,27 @@ pub fn run(name: &str) {
 
     // Capabilities come from the manifest (approved when the program was saved).
     let caps: Vec<&str> = info.requires.iter().map(|r| r.as_str()).filter(|r| *r != "console").collect();
+    let graphic = crate::desktop::active();
+    if graphic {
+        // The program gets its own tab and the panel below the chat.
+        say!("Starting {} {} in the panel below.", info.name, info.version);
+        crate::desktop::app_started(&info.name);
+    }
     say!("--- {} {} (type quit or press Ctrl-C to leave) ---", info.name, info.version);
     let mut host = KernelHost { cwd: String::from("/home") };
-    match script::run(source, &mut host, &caps) {
-        Ok(()) => say!("--- {} finished ---", info.name),
-        Err(e) if e.kind == ErrorKind::Stopped => say!("\n--- {} stopped ---", info.name),
-        Err(e) => say!("\n--- {} crashed: {e} ---", info.name),
+    let result = script::run(source, &mut host, &caps);
+    let ending = match &result {
+        Ok(()) => format!("--- {} finished ---", info.name),
+        Err(e) if e.kind == ErrorKind::Stopped => format!("--- {} stopped ---", info.name),
+        Err(e) => format!("--- {} crashed: {e} ---", info.name),
+    };
+    if graphic {
+        // Shown in the app's panel; then output and typing go back to the chat.
+        crate::desktop::app_finished(&format!("\n{ending}\n"));
+    }
+    match result {
+        Ok(()) => say!("{ending}"),
+        Err(_) => say!("\n{ending}"),
     }
 }
 

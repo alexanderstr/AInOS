@@ -8,7 +8,8 @@
 //! Files: main.rs (boot) · shell.rs (commands) · ai.rs (language model,
 //! plain-language requests) · apps.rs (running programs) · storage.rs +
 //! virtio.rs (data disk) · console.rs + uart.rs (text in/out) · smp.rs
-//! (CPU cores) · heap.rs · timer.rs · exceptions.rs
+//! (CPU cores) · heap.rs · timer.rs · exceptions.rs · desktop.rs + canvas.rs
+//! (the graphic shell) · input.rs (keyboard and mouse in the QEMU window)
 
 #![no_std]
 #![no_main]
@@ -25,10 +26,13 @@ macro_rules! say {
 
 mod ai;
 mod apps;
+mod canvas;
 mod clock;
 mod console;
+mod desktop;
 mod exceptions;
 mod heap;
+mod input;
 mod net;
 mod rng;
 mod shell;
@@ -96,6 +100,7 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     let disk = storage::init();
     let random = rng::init();
     let network = net::init();
+    let (keyboard, tablet) = input::init();
     // Ask QEMU's router for an IP address (DHCP) — usually takes a few ms.
     let address = match network {
         Some(_) if tcpip::init() => Some(tcpip::wait_for_address(3.0)),
@@ -107,10 +112,17 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
 
     console::attach_screen(info);
     say!("SeedOS kernel {VERSION} - running on its own (UEFI has exited).");
+    let fb = info.framebuffer;
     match console::screen_size() {
-        Some((w, h, cols, rows)) => say!("Screen: {w}x{h} pixels, {cols}x{rows} characters."),
+        Some((w, h, cols, rows)) => say!("Screen: {w}x{h} pixels, {cols}x{rows} characters (text console)."),
+        None if desktop::active() => say!("Screen: {}x{} pixels, graphic shell.", fb.width, fb.height),
         None => say!("Screen: none (serial only)."),
     }
+    say!(
+        "Keyboard: {}. Mouse: {}.",
+        if keyboard { "virtio-keyboard (type in the QEMU window)" } else { "none (type in the terminal)" },
+        if tablet { "virtio-tablet" } else { "none" }
+    );
     say!("Memory: {} MB heap. Files: {} preloaded. CPU cores: {cores}.", heap_size >> 20, info.files().len());
     match disk {
         Ok(mb) => say!("Data disk: {mb} MB (/apps, /home, /system). Programs: {}.", apps::list().len()),
@@ -133,7 +145,15 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         None => say!("Network card: none (no virtio-net device)."),
     }
     ai::describe(&brain);
-    say!("Type what you want, or 'help'. (Type in the terminal: the serial console.)\n");
+    if desktop::active() {
+        // Boot messages stay on the Home tab; the conversation starts in the chat.
+        console::set_output(desktop::Target::Chat);
+        desktop::note(desktop::Target::Chat, "Welcome to SeedOS.");
+        say!(" Type what you want below - e.g. make me a calculator - or 'help'.");
+        say!("Boot details are on the Home tab (F1). Programs open in the panel below.\n");
+    } else {
+        say!("Type what you want, or 'help'. (Type in the terminal: the serial console.)\n");
+    }
 
     shell::run(info, brain)
 }

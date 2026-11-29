@@ -11,7 +11,7 @@
 - `stories15M.bin` (58 MB, fallback): https://huggingface.co/karpathy/tinyllamas/resolve/main/stories15M.bin
 - `tokenizer.bin` (424 KB, for the fallback): https://raw.githubusercontent.com/karpathy/llama2.c/master/tokenizer.bin
 
-**Run it:** `./run.sh` (window shows the screen; type in the terminal) or `./run.sh --serial`
+**Run it:** `./run.sh` (graphic shell in the QEMU window: type and click there; the terminal works too) or `./run.sh --serial`
 
 ## Project layout
 | Folder | What |
@@ -43,7 +43,7 @@
 - [x] Loader with "SeedOS" splash and real progress bar; preloads all files; exits UEFI
 - [x] Kernel without UEFI: serial + screen console (own font), bump heap, exception handler
 - [x] Kernel shell: `ai`, `ls`, `cat`, `inspect`, `mem`, `clear`, `crash`, `echo`
-- [ ] Keyboard in the QEMU window (virtio keyboard driver) — today input is serial only
+- [x] Keyboard in the QEMU window (virtio keyboard driver) — see Phase 5
 - [ ] Kernel loads and runs `program` .aex files (AEX 0.2)
 - [ ] Libraries + interfaces (AEX 0.3)
 - [ ] Interrupts + timer, page tables (MMU), isolation, multi-core
@@ -63,3 +63,13 @@
 - [ ] Milestone 4: autostart — /system/settings, boot into a program
 - [ ] Multi-turn chat (remember earlier questions)
 - [ ] HOOKS with the brain (AEX 0.5)
+
+## Phase 5 — Graphic shell (chat on top, app below)
+Layout: chat history + input box (always visible) · tabs · current app. The chat
+controls the OS (the existing router); apps run in the panel below.
+- [x] 1. Input in the QEMU window: virtio keyboard + virtio tablet (`kernel/src/input.rs`); loader picks the biggest screen mode up to 1280x800 (QEMU ramfb: 1024x768)
+- [x] 2. Drawing engine: back buffer, dirty-rectangle flush, clipping, mouse pointer (`kernel/src/canvas.rs`)
+- [x] 3. Rust graphic shell (`kernel/src/desktop.rs`): chat + input box, tabs (click / F1 / F2), app panel, focus (Tab / click), scrolling (wheel / PgUp / PgDn); one app at a time. Plain text console kept as fallback
+- [ ] 4. Several apps at once: one stack per app (coroutines) — input()/key waits switch back to the shell; chat usable while apps wait; router actions close / switch / list
+- [ ] 5. Graphic apps: `screen` module (clear, rect, text, line, key, click, wait), `requires = ["screen"]` — Milestone 2's file manager as the first one
+- [ ] 6. The shell's layout and behavior as an AEX program (`/system/shell.aex`), Rust shell as safe mode, automatic rollback, recovery key

@@ -46,3 +46,13 @@ prompts = [
   "what needs to be done for milestone 3? ... yes",
 ]
 summary = "Programs can use real files (os, open, with) with a permission prompt; 3B model (Q4_0); milestone 3: change programs by request, diff, versions in /apps/.versions, history/undo/restore."
+
+[[history]]
+version = "0.6.0"
+parent  = "0.5.0"
+prompts = [
+  "What if we so there is one line where it's like similar to GPT ... the chat to LLM always visible ... and below is the current app",
+  "we make it graphic, and so by default the shell will load in a graphic ... I can use my mouse",
+  "go ahead and inplement phase 1, 2 and 3 and then give me a detaield report & walk through",
+]
+summary = "Graphic shell: chat history + input box on top, tabs (Home / running app), app panel below; virtio keyboard + tablet (mouse) drivers; double-buffered drawing with clipping and a mouse pointer; loader picks the biggest screen mode up to 1280x800. One app at a time; the plain text console stays as fallback."

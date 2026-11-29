@@ -1,7 +1,10 @@
 #!/bin/sh
 # Build SeedOS and boot it in QEMU.
 #
-#   ./run.sh           QEMU window shows the screen; type in THIS terminal (serial console)
+#   ./run.sh           QEMU window shows the graphic shell; type and click in the
+#                      window (the terminal works too: it's the serial console).
+#                      Drag the window bigger (or ⌘F for full screen): the
+#                      picture scales to fit.
 #   ./run.sh --serial  no window; everything in this terminal
 #
 # In the terminal: Ctrl-C stops the running SeedOS program (back to seed>).
@@ -72,6 +75,7 @@ COMMON="
   -device virtio-blk-device,drive=data
   -device virtio-rng-device
   -netdev user,id=net0 -device virtio-net-device,netdev=net0
+  -device virtio-keyboard-device -device virtio-tablet-device
   -global virtio-mmio.force-legacy=false
 "
 
@@ -80,7 +84,6 @@ if [ "$1" = "--serial" ]; then
   exec qemu-system-aarch64 $COMMON -nographic
 else
   exec qemu-system-aarch64 $COMMON \
-    -device ramfb \
-    -device qemu-xhci -device usb-kbd \
+    -device ramfb -display cocoa,zoom-to-fit=on \
     -serial mon:stdio
 fi

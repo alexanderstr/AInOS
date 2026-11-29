@@ -11,7 +11,7 @@ use bootinfo::{BootInfo, memory_kind};
 pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
     let mut line = [0u8; 4096]; // long enough for pasted requests
     loop {
-        console::print("seed> ");
+        console::prompt("seed> ");
         let Some(input) = console::read_line(&mut line) else { continue };
         let input = String::from(input.trim());
         let (command, arg) = input.split_once(' ').unwrap_or((&input, ""));

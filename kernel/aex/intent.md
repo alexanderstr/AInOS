@@ -3,7 +3,11 @@ Build the SeedOS kernel: the first code that runs after UEFI is gone.
 - It receives a BootInfo from the SeedOS loader: the screen (framebuffer),
   the memory map, and files the loader read into memory beforehand.
 - It drives the hardware itself: prints to the serial port and draws text on
-  the screen with the SeedOS font; reads keys from the serial port.
+  the screen with the SeedOS font; reads keys from the serial port and from
+  the keyboard and mouse in the QEMU window.
+- After boot it shows a graphic shell: a chat with SeedOS always on top, the
+  running program below it, tabs to switch. If the screen is too small, a
+  plain text console is used instead.
 - It manages memory itself (the largest free region becomes the heap).
 - It catches CPU exceptions and prints a clear crash report.
 - It offers a small shell: list and show files, inspect AEX programs,
