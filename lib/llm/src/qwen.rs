@@ -8,7 +8,8 @@
 //!   - grouped-query attention: several query heads share one key/value head
 //!   - RoPE rotates the two halves of each head (i with i + head_dim/2)
 
-use crate::gguf::{Gguf, TYPE_F16, TYPE_F32, TYPE_Q8_0, Tensor};
+use crate::gguf::{Gguf, TYPE_F16, TYPE_F32, TYPE_Q4_0, TYPE_Q6_K, TYPE_Q8_0, Tensor};
+use alloc::borrow::Cow;
 use crate::math::{expf, sin_cos, sqrt};
 use crate::parallel::{WorkerPool, share};
 use crate::simd::{self, Q8_BLOCK_BYTES, QuantizedVec, f16_to_f32};
@@ -36,7 +37,8 @@ pub struct QwenConfig {
 
 /// A weight matrix: `rows` rows of `cols` numbers, still in the file's format.
 struct Matrix<'a> {
-    data: &'a [u8],
+    /// Usually borrowed straight from the file; owned if converted at load time.
+    data: Cow<'a, [u8]>,
     kind: u32,
     rows: usize,
     cols: usize,
@@ -255,7 +257,55 @@ fn matrix<'a>(t: &Tensor<'a>) -> Result<Matrix<'a>, &'static str> {
     if t.dims.len() != 2 {
         return Err("expected a 2D weight matrix");
     }
-    Ok(Matrix { data: t.data, kind: t.kind, cols: t.dims[0] as usize, rows: t.dims[1] as usize })
+    let (cols, rows) = (t.dims[0] as usize, t.dims[1] as usize);
+    if t.kind == TYPE_Q6_K {
+        // Q6_K (used for the output table of some files): convert once to Q8_0,
+        // so the fast 8-bit dot product can be used for it too.
+        return Ok(Matrix { data: Cow::Owned(q6k_to_q8(t.data, rows, cols)), kind: TYPE_Q8_0, cols, rows });
+    }
+    if !matches!(t.kind, TYPE_Q8_0 | TYPE_Q4_0 | TYPE_F32 | TYPE_F16) {
+        return Err("unsupported weight format");
+    }
+    Ok(Matrix { data: Cow::Borrowed(t.data), kind: t.kind, cols, rows })
+}
+
+/// Decode Q6_K blocks (256 weights in 210 bytes: 4 low bits + 2 high bits each,
+/// 16 sub-scales, one 16-bit scale) and re-encode them as Q8_0 blocks.
+fn q6k_to_q8(data: &[u8], rows: usize, cols: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rows * cols / 32 * Q8_BLOCK_BYTES);
+    let mut values = [0f32; 256];
+    for block in data.chunks_exact(210) {
+        let (ql, rest) = block.split_at(128);
+        let (qh, rest) = rest.split_at(64);
+        let (scales, d) = rest.split_at(16);
+        let d = f16_to_f32(u16::from_le_bytes([d[0], d[1]]));
+        for half in 0..2 {
+            let (ql, qh, sc) = (&ql[half * 64..], &qh[half * 32..], &scales[half * 8..]);
+            let y = &mut values[half * 128..];
+            for l in 0..32 {
+                let is = l / 16;
+                let q1 = ((ql[l] & 0xF) | ((qh[l] & 3) << 4)) as i32 - 32;
+                let q2 = ((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) as i32 - 32;
+                let q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) as i32 - 32;
+                let q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) as i32 - 32;
+                y[l] = d * (sc[is] as i8) as f32 * q1 as f32;
+                y[l + 32] = d * (sc[is + 2] as i8) as f32 * q2 as f32;
+                y[l + 64] = d * (sc[is + 4] as i8) as f32 * q3 as f32;
+                y[l + 96] = d * (sc[is + 6] as i8) as f32 * q4 as f32;
+            }
+        }
+        for chunk in values.chunks_exact(32) {
+            let max = chunk.iter().fold(0f32, |m, v| m.max(v.abs()));
+            let scale = max / 127.0;
+            let inv = if scale != 0.0 { 1.0 / scale } else { 0.0 };
+            out.extend_from_slice(&simd::f32_to_f16(scale).to_le_bytes());
+            for &v in chunk {
+                let r = v * inv;
+                out.push((if r >= 0.0 { r + 0.5 } else { r - 0.5 }) as i8 as u8);
+            }
+        }
+    }
+    out
 }
 
 /// Small 1D tensors (norms, biases) are copied out as f32.
@@ -302,6 +352,23 @@ fn matvec(out: &mut [f32], w: &Matrix, x: &[f32], xq: &mut QuantizedVec, pool: O
                 _ => rows(0..w.rows),
             }
         }
+        TYPE_Q4_0 => {
+            xq.quantize(&x[..w.cols]);
+            let xq: &QuantizedVec = xq;
+            let row_bytes = w.cols / 32 * simd::Q4_BLOCK_BYTES;
+            let out = SharedOut(out[..w.rows].as_mut_ptr());
+            let rows = |range: core::ops::Range<usize>| {
+                for r in range {
+                    let value = simd::dot_q4(&w.data[r * row_bytes..(r + 1) * row_bytes], xq);
+                    // Safety: each row index belongs to exactly one core.
+                    unsafe { out.get().add(r).write(value) };
+                }
+            };
+            match pool {
+                Some(pool) if pool.workers() > 0 => pool.run(&|i, n| rows(share(w.rows, i, n))),
+                _ => rows(0..w.rows),
+            }
+        }
         TYPE_F32 => {
             for (r, o) in out[..w.rows].iter_mut().enumerate() {
                 let row = &w.data[r * w.cols * 4..(r + 1) * w.cols * 4];
@@ -335,6 +402,17 @@ impl SharedOut {
 /// Copy row `r` of a weight matrix out as f32 (used for the embedding lookup).
 fn row(w: &Matrix, r: usize, out: &mut [f32]) {
     match w.kind {
+        TYPE_Q4_0 => {
+            let row_bytes = w.cols / 32 * simd::Q4_BLOCK_BYTES;
+            let data = &w.data[r * row_bytes..(r + 1) * row_bytes];
+            for (block, outs) in data.chunks_exact(simd::Q4_BLOCK_BYTES).zip(out.chunks_exact_mut(32)) {
+                let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+                for j in 0..16 {
+                    outs[j] = scale * ((block[2 + j] & 0x0F) as i32 - 8) as f32;
+                    outs[j + 16] = scale * ((block[2 + j] >> 4) as i32 - 8) as f32;
+                }
+            }
+        }
         TYPE_Q8_0 => {
             let row_bytes = w.cols / 32 * Q8_BLOCK_BYTES;
             let data = &w.data[r * row_bytes..(r + 1) * row_bytes];

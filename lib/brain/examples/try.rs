@@ -7,8 +7,12 @@ use std::io::{BufRead, Write};
 
 static POOL: WorkerPool = WorkerPool::new(std::thread::yield_now, || {});
 
-struct Terminal;
+/// Console + a pretend disk in memory (so programs can use files safely).
+struct Terminal(script::memfs::MemoryFs);
 impl script::Host for Terminal {
+    fn call(&mut self, module: &str, function: &str, args: &[script::Value]) -> Result<script::Value, String> {
+        self.0.call(module, function, args)
+    }
     fn print(&mut self, text: &str) {
         print!("{text}");
         std::io::stdout().flush().unwrap();
@@ -68,7 +72,15 @@ fn main() {
             match result {
                 Ok(p) => {
                     println!("=== valid after {} attempt(s). Running it:\n", p.attempts);
-                    if let Err(e) = script::run(&p.source, &mut Terminal, &[]) {
+                    let mut disk = script::memfs::MemoryFs::new();
+                    for d in ["/home", "/home/docs", "/home/photos", "/apps", "/system"] {
+                        disk.dirs.insert(d.into());
+                    }
+                    for (f, t) in [("/home/notes.txt", "hello"), ("/home/docs/plan.md", "# plan"), ("/apps/calculator.aex", "..."), ("/home/todo.txt", "buy milk")] {
+                        disk.files.insert(f.into(), t.into());
+                    }
+                    disk.cwd = "/home".into();
+                    if let Err(e) = script::run(&p.source, &mut Terminal(disk), &p.requires) {
                         println!("\n=== program stopped: {e}");
                     }
                 }

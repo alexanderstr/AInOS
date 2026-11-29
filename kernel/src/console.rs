@@ -165,6 +165,16 @@ pub fn print_fmt(args: core::fmt::Arguments) {
     let _ = core::fmt::write(&mut Writer, args);
 }
 
+/// Clear both the screen and the terminal (for programs' `os.system("clear")`).
+pub fn clear_all() {
+    if let Some(c) = console() {
+        for &b in b"\x1b[2J\x1b[H" {
+            c.uart.write_byte(b);
+        }
+    }
+    clear();
+}
+
 pub fn clear() {
     if let Some(s) = console().and_then(|c| c.screen.as_ref()) {
         s.clear();

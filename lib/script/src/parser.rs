@@ -160,7 +160,20 @@ impl Parser {
                 }
                 "try" => return Ok(alloc::vec![self.try_statement()?]),
                 "class" => return Err(self.error("classes are not supported in SeedOS programs; use functions")),
-                "with" => return Err(self.error("'with' is not supported in SeedOS programs")),
+                "with" => {
+                    self.advance();
+                    let mut items = Vec::new();
+                    loop {
+                        let e = self.expr()?;
+                        let target = if self.eat_word("as") { Some(self.target_list()?) } else { None };
+                        items.push((e, target));
+                        if !self.eat_op(",") {
+                            break;
+                        }
+                    }
+                    let body = self.block()?;
+                    return Ok(alloc::vec![Stmt { line, kind: StmtKind::With(items, body) }]);
+                }
                 "async" | "await" | "yield" => return Err(self.error("this keyword is not supported in SeedOS programs")),
                 _ => self.simple_statement()?,
             },
@@ -184,12 +197,15 @@ impl Parser {
     fn module_name(&mut self) -> R<Name> {
         let line = self.line();
         let name = self.name()?;
-        if self.at_op(".") || !crate::MODULES.contains(&&*name) {
-            let mut full = String::from(&*name);
-            while self.eat_op(".") {
-                full.push('.');
-                full.push_str(&self.name()?);
-            }
+        let mut full = String::from(&*name);
+        while self.eat_op(".") {
+            full.push('.');
+            full.push_str(&self.name()?);
+        }
+        if full == "os.path" {
+            return Ok(Rc::from("os.path"));
+        }
+        if full.contains('.') || !crate::MODULES.contains(&full.as_str()) {
             return Err(Error::syntax(
                 line,
                 &format!("'import {full}' is not available in SeedOS programs. Available: {}", crate::MODULES.join(", ")),

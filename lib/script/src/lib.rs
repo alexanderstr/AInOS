@@ -10,7 +10,7 @@
 //! while, for, def (with defaults), return, break/continue, try/except/raise,
 //! global, lambda, list comprehensions, f-strings, and the usual built-in
 //! functions and string/list/dict methods, and the modules math, random,
-//! time, sys and string (see library.rs). Not supported: other imports, classes,
+//! time, sys, string and os, plus open() and `with` (see library.rs). Not supported: other imports, classes,
 //! with, generators — the parser says so clearly, so the AI can fix its code.
 //!
 //! A program reaches the outside world only through the `Host` (print, input,
@@ -24,6 +24,7 @@ pub mod ast;
 mod interp;
 mod lexer;
 mod library;
+pub mod memfs;
 mod parser;
 pub mod value;
 
@@ -63,7 +64,11 @@ pub trait Host {
 }
 
 /// The built-in modules programs may import.
-pub const MODULES: [&str; 5] = ["math", "random", "time", "sys", "string"];
+pub const MODULES: [&str; 6] = ["math", "random", "time", "sys", "string", "os"];
+
+/// Capability a program needs (in its manifest's `requires`) to use files:
+/// `open()` and the parts of `os` that touch the disk.
+pub const FILES: &str = "files";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ErrorKind {

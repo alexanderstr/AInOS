@@ -124,7 +124,9 @@ impl Router {
 pub const BUILDER_PROMPT: &str = "You write programs for SeedOS, an operating system, in a small subset of Python.
 Allowed: variables, numbers, strings, lists, dicts, if/elif/else, while, for, def, return, try/except, f-strings,
 and the functions print, input, int, float, str, len, range, round, abs, min, max, sum, sorted.
-Modules you may import: math, random, time, sys, string. No other imports, no classes, no with, no files.
+Modules you may import: math, random, time, sys, string, os. No other imports, no classes.
+Files: use open() (also with open(...) as f) and os: listdir, mkdir, remove, rename, getcwd, chdir, os.path.
+The disk has the folders /home (the user's files), /apps (programs) and /system.
 Programs run in a text console: read a line with input() and show text with print().
 Interactive programs should keep running in a loop; SeedOS ends them when the user types quit.
 Catch bad input with try/except and print a helpful message instead of crashing.
@@ -140,6 +142,22 @@ pub struct Program {
     pub source: String,
     /// How many tries it took (1 = first answer was valid).
     pub attempts: u32,
+    /// Capabilities it needs, e.g. ["console", "files"] (goes into the manifest).
+    pub requires: Vec<&'static str>,
+}
+
+/// Which capabilities a program's code uses: always "console"; "files"
+/// if it uses open() or os.
+pub fn needs(source: &str) -> Vec<&'static str> {
+    let mut caps = alloc::vec!["console"];
+    let uses_files = source.contains("open(") || source.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("import os") || l.starts_with("from os")
+    });
+    if uses_files {
+        caps.push(script::FILES);
+    }
+    caps
 }
 
 /// What the builder reports while it works.
@@ -200,7 +218,7 @@ impl Builder {
                 continue;
             };
             match script::check(&code).and_then(|()| trial_run(&code)) {
-                Ok(()) => return Ok(Program { source: code, attempts: attempt }),
+                Ok(()) => return Ok(Program { requires: needs(&code), source: code, attempts: attempt }),
                 Err(e) => {
                     last_error = e.to_string();
                     if !report(Progress::Retry { attempt, error: &last_error }) {
@@ -284,14 +302,22 @@ impl Builder {
 /// input(). Catches errors that only show when running (e.g. a name that
 /// doesn't exist) before the user is asked to save it.
 fn trial_run(code: &str) -> Result<(), script::Error> {
-    struct NoInput;
-    impl script::Host for NoInput {
+    /// No keyboard; files live on a pretend disk in memory (never the real one).
+    struct Trial(script::memfs::MemoryFs);
+    impl script::Host for Trial {
         fn print(&mut self, _: &str) {}
         fn input(&mut self, _: &str) -> Option<String> {
             None // "no more input": the program stops here
         }
+        fn call(&mut self, module: &str, function: &str, args: &[script::Value]) -> Result<script::Value, String> {
+            self.0.call(module, function, args)
+        }
     }
-    match script::run_with_limit(code, &mut NoInput, &[], 2_000_000) {
+    let mut disk = script::memfs::MemoryFs::new();
+    for d in ["/home", "/apps", "/system"] {
+        disk.dirs.insert(String::from(d));
+    }
+    match script::run_with_limit(code, &mut Trial(disk), &[script::FILES], 2_000_000) {
         Ok(()) => Ok(()),
         Err(e) if e.kind == script::ErrorKind::Stopped => Ok(()), // reached input(): fine
         Err(e) if e.message.contains("step limit") => Ok(()),     // still busy: fine
@@ -349,11 +375,13 @@ pub struct ProgramInfo {
 }
 
 /// Package a program: MANIFEST + INTENT + HISTORY + SOURCE (no machine code).
-pub fn program_aex(name: &str, request: &str, source: &str, built_by: &str) -> Vec<u8> {
+pub fn program_aex(name: &str, request: &str, source: &str, built_by: &str, requires: &[&str]) -> Vec<u8> {
     let summary = request.replace('"', "'");
+    let requires: Vec<String> = requires.iter().map(|r| format!("\"{r}\"")).collect();
+    let requires = requires.join(", ");
     let manifest = format!(
         "name     = \"{name}\"\nkind     = \"program\"\nversion  = \"1.0.0\"\nruntime  = \"seed-python\"\n\
-         summary  = \"{summary}\"\nrequires = [\"console\"]\n\n[origin]\nbuilt_by = \"{built_by}\"\napproved = true\n"
+         summary  = \"{summary}\"\nrequires = [{requires}]\n\n[origin]\nbuilt_by = \"{built_by}\"\napproved = true\n"
     );
     let history = format!("[[history]]\nversion = \"1.0.0\"\nparent  = \"none\"\nprompts = [\"{summary}\"]\nsummary = \"Created.\"\n");
     let mut b = aex::Builder::new(aex::kind::PROGRAM, 0, 0, 0);

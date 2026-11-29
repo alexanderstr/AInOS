@@ -13,7 +13,9 @@ use alloc::vec::Vec;
 
 pub const TYPE_F32: u32 = 0;
 pub const TYPE_F16: u32 = 1;
+pub const TYPE_Q4_0: u32 = 2;
 pub const TYPE_Q8_0: u32 = 8;
+pub const TYPE_Q6_K: u32 = 14;
 
 /// A metadata value.
 #[derive(Debug)]
@@ -146,7 +148,9 @@ impl<'a> Gguf<'a> {
                 TYPE_F32 => elements * 4,
                 TYPE_F16 => elements * 2,
                 TYPE_Q8_0 => elements / 32 * 34,
-                _ => return Err("unsupported tensor type (only F32, F16, Q8_0)"),
+                TYPE_Q4_0 => elements / 32 * 18,
+                TYPE_Q6_K => elements / 256 * 210,
+                _ => return Err("unsupported tensor type (only F32, F16, Q8_0, Q4_0, Q6_K)"),
             } as usize;
             let start = data_start + offset;
             let data = data.get(start..start + size).ok_or("tensor data outside the file")?;

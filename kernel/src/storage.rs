@@ -29,6 +29,12 @@ pub fn with<T>(f: impl FnOnce(&mut Disk) -> Result<T, fat32::Error>) -> Result<T
     f(disk).map_err(|e| String::from(e.message()))
 }
 
+/// Use the data disk, keeping FAT32's own error kinds (for programs' errors).
+pub fn raw<T>(f: impl FnOnce(&mut Disk) -> Result<T, fat32::Error>) -> Result<T, fat32::Error> {
+    let disk = unsafe { (*DISK.0.get()).as_mut() }.ok_or(fat32::Error::Device)?;
+    f(disk)
+}
+
 /// Turn a user-typed path into an absolute one ("notes.txt" → "/notes.txt").
 pub fn absolute(path: &str) -> String {
     if path.starts_with('/') { path.into() } else { format!("/{path}") }

@@ -235,6 +235,11 @@ fn create_program(c: &mut Coder, request: &str) {
     );
 
     let path = apps::path_of(&name);
+    if program.requires.contains(&script::FILES)
+        && !console::confirm("This program wants to read and change files on the data disk. Allow?", false)
+    {
+        return say!("Not saved (it needs file access to work).");
+    }
     if storage::with(|d| Ok(d.exists(&path))).unwrap_or(false) && !console::confirm(&alloc::format!("{path} already exists. Replace it?"), false) {
         return say!("Not saved.");
     }
@@ -242,7 +247,7 @@ fn create_program(c: &mut Coder, request: &str) {
         return say!("Not saved.");
     }
     let built_by = alloc::format!("{} (inside SeedOS)", c.file);
-    let file = brain::program_aex(&name, request, &program.source, &built_by);
+    let file = brain::program_aex(&name, request, &program.source, &built_by, &program.requires);
     match storage::with(|d| d.write(&path, &file)) {
         Ok(()) => say!("Saved {path} ({} bytes). Run it any time with: {name}", file.len()),
         Err(e) => return say!("Could not save: {e}"),

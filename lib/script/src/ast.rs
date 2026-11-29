@@ -116,6 +116,8 @@ pub enum StmtKind {
     Import(Vec<(Name, Name)>),
     /// from math import sqrt, pi as PI  →  (module, [(member, name to bind)], `*`?)
     FromImport(Name, Vec<(Name, Name)>, bool),
+    /// with open(path) as f: body   (files are closed when the block ends)
+    With(Vec<(Expr, Option<Target>)>, Vec<Stmt>),
 }
 
 #[derive(Debug)]

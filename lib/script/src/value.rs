@@ -24,10 +24,25 @@ pub enum Value {
     Builtin(&'static str),
     /// An OS API module such as `files` (only if the program may use it).
     Module(Rc<str>),
-    /// A built-in library module: math, random, time, sys, string.
+    /// A built-in library module: math, random, time, sys, string, os, os.path.
     Lib(&'static str),
+    /// An open file (from `open()`).
+    File(Rc<RefCell<FileState>>),
     /// A raised exception value: (kind, message), e.g. ("ValueError", "bad input").
     Exception(Rc<str>, Rc<str>),
+}
+
+/// An open file. Its whole text is held in memory; changes are written to
+/// the disk (through the Host) when the file is closed.
+pub struct FileState {
+    pub path: String,
+    /// 'r' read, 'w' write (start empty), 'a' append
+    pub mode: char,
+    pub text: String,
+    /// Read position (in bytes) for read()/readline().
+    pub pos: usize,
+    pub changed: bool,
+    pub closed: bool,
 }
 
 /// Dictionary keys: whole numbers or strings.
@@ -57,6 +72,7 @@ impl Value {
             Value::Dict(_) => "dict",
             Value::Func(_) | Value::Builtin(_) => "function",
             Value::Module(_) | Value::Lib(_) => "module",
+            Value::File(_) => "file",
             Value::Exception(..) => "exception",
         }
     }
@@ -132,6 +148,7 @@ impl Value {
             Value::Builtin(n) => format!("<built-in function {n}>"),
             Value::Module(n) => format!("<module {n}>"),
             Value::Lib(n) => format!("<module '{n}'>"),
+            Value::File(f) => format!("<file '{}' mode '{}'>", f.borrow().path, f.borrow().mode),
             Value::Exception(kind, msg) => format!("{kind}({})", Value::Str(msg.clone()).repr()),
         }
     }

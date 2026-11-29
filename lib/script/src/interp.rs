@@ -28,11 +28,12 @@ struct Frame {
     globals: Vec<Name>,
 }
 
-const BUILTINS: [&str; 36] = [
+const BUILTINS: [&str; 44] = [
     "print", "input", "len", "int", "float", "str", "bool", "range", "abs", "min", "max", "sum", "round", "sorted",
     "reversed", "list", "dict", "enumerate", "zip", "ord", "chr", "isinstance", "any", "all", "repr", "type",
     "Exception", "ValueError", "TypeError", "ZeroDivisionError", "IndexError", "KeyError", "RuntimeError",
     "NameError", "KeyboardInterrupt", "tuple",
+    "open", "OSError", "IOError", "FileNotFoundError", "FileExistsError", "IsADirectoryError", "NotADirectoryError", "PermissionError",
 ];
 
 const MAX_DEPTH: usize = 200;
@@ -47,8 +48,12 @@ pub struct Interp<'h> {
     pub(crate) line: u32,
     /// Random generator state (0 = not started yet; see library.rs).
     pub(crate) rng: u64,
+    /// Files opened by the program (written to disk when closed, or at the end).
+    pub(crate) open_files: Vec<Rc<RefCell<crate::value::FileState>>>,
     /// The exception being handled (for a bare `raise`).
     handling: Option<(Rc<str>, Rc<str>)>,
+    /// The name "os" (for `import os.path`).
+    os_name: Name,
 }
 
 impl<'h> Interp<'h> {
@@ -62,7 +67,9 @@ impl<'h> Interp<'h> {
             depth: 0,
             line: 0,
             rng: 0,
+            open_files: Vec::new(),
             handling: None,
+            os_name: Rc::from("os"),
         }
     }
 
@@ -71,10 +78,21 @@ impl<'h> Interp<'h> {
         // (so `if __name__ == "__main__": main()` works).
         self.globals.insert(Rc::from("__name__"), Value::str("__main__"));
         let mut frame = None;
-        match self.block(program, &mut frame)? {
+        let result = self.block(program, &mut frame);
+        // Like Python at exit: write any files the program left open.
+        let files = core::mem::take(&mut self.open_files);
+        for f in files {
+            let _ = self.close_file(&f);
+        }
+        match result? {
             Flow::Next | Flow::Return(_) => Ok(()),
             Flow::Break | Flow::Continue => Err(self.err("SyntaxError", "'break' or 'continue' outside a loop")),
         }
+    }
+
+    /// Does the program have this capability (from its manifest's `requires`)?
+    pub(crate) fn allowed(&self, capability: &str) -> bool {
+        self.modules.iter().any(|m| &**m == capability)
     }
 
     pub(crate) fn err(&self, kind: &str, msg: &str) -> Error {
@@ -215,9 +233,33 @@ impl<'h> Interp<'h> {
             },
             StmtKind::Import(modules) => {
                 for (module, alias) in modules {
+                    // `import os.path` makes the name `os` available (like Python).
+                    let (module, alias): (&str, &Name) = if &**module == "os.path" && alias == module {
+                        ("os", &self.os_name)
+                    } else {
+                        (module, alias)
+                    };
                     let m = crate::library::module(module).ok_or_else(|| self.err("ImportError", &format!("no module named '{module}'")))?;
-                    self.set(alias, Value::Lib(m), frame);
+                    let alias = alias.clone();
+                    self.set(&alias, Value::Lib(m), frame);
                 }
+            }
+            StmtKind::With(items, body) => {
+                let mut opened = Vec::new();
+                for (e, target) in items {
+                    let v = self.eval(e, frame)?;
+                    if let Value::File(f) = &v {
+                        opened.push(f.clone());
+                    }
+                    if let Some(t) = target {
+                        self.assign(t, v, frame)?;
+                    }
+                }
+                let result = self.block(body, frame);
+                for f in &opened {
+                    self.close_file(f)?; // close even if the block failed
+                }
+                return result;
             }
             StmtKind::FromImport(module, names, star) => {
                 if *star {
@@ -453,7 +495,7 @@ impl<'h> Interp<'h> {
                     }
                     if let Value::Module(m) = &o {
                         let m = m.clone();
-                        return self.host.call(&m, method, &arg_values).map_err(|msg| self.err("OSError", &msg));
+                        return self.host.call(&m, method, &arg_values).map_err(|msg| self.host_error(&msg));
                     }
                     return self.method(&o, method, arg_values, kw);
                 }
@@ -547,7 +589,7 @@ impl<'h> Interp<'h> {
     }
 
     fn builtin(&mut self, name: &str, args: Vec<Value>, kwargs: Vec<(Name, Value)>) -> R<Value> {
-        if let Some((module, func)) = name.split_once('.') {
+        if let Some((module, func)) = name.rsplit_once('.') {
             return self.library(module, func, args, kwargs); // e.g. `from math import sqrt`
         }
         let kw = |key: &str| kwargs.iter().find(|(k, _)| &**k == key).map(|(_, v)| v.clone());
@@ -750,6 +792,17 @@ impl<'h> Interp<'h> {
                     Value::Builtin(n) => *n == v.type_name() || (*n == "tuple" && v.type_name() == "list"),
                     _ => false,
                 }))
+            }
+            "open" => {
+                let path = match args.first() {
+                    Some(Value::Str(p)) => String::from(&**p),
+                    _ => return Err(self.err("TypeError", "open() needs a file path")),
+                };
+                let mode = match args.get(1).or(kw("mode").as_ref()) {
+                    Some(Value::Str(m)) => String::from(&**m),
+                    _ => String::from("r"),
+                };
+                return self.open_file(&path, &mode);
             }
             "any" => Value::Bool(self.iterate(&arg(0)?)?.iter().any(|v| v.truthy())),
             "all" => Value::Bool(self.iterate(&arg(0)?)?.iter().all(|v| v.truthy())),
@@ -966,6 +1019,7 @@ impl<'h> Interp<'h> {
                 "copy" => Value::list(l.borrow().clone()),
                 _ => return Err(self.err("AttributeError", &format!("lists have no method '{name}'"))),
             }),
+            Value::File(f) => self.file_method(f, name, &args),
             Value::Dict(d) => Ok(match name {
                 "get" => {
                     let k = arg(0)?.to_key();
@@ -1217,6 +1271,13 @@ impl<'h> Interp<'h> {
             Value::List(l) => Ok(l.borrow().clone()),
             Value::Str(s) => Ok(s.chars().map(|c| Value::str(c.encode_utf8(&mut [0; 4]))).collect()),
             Value::Dict(d) => Ok(d.borrow().keys().map(|k| k.to_value()).collect()),
+            Value::File(f) => {
+                // `for line in f`: the remaining lines, each ending in "\n"
+                let mut f = f.borrow_mut();
+                let rest = String::from(&f.text[f.pos..]);
+                f.pos = f.text.len();
+                Ok(rest.split_inclusive('\n').map(Value::str).collect())
+            }
             other => Err(self.err("TypeError", &format!("'{}' is not iterable", other.type_name()))),
         }
     }
@@ -1388,6 +1449,7 @@ fn is_exception(name: &str) -> bool {
     matches!(
         name,
         "Exception" | "ValueError" | "TypeError" | "ZeroDivisionError" | "IndexError" | "KeyError" | "RuntimeError" | "NameError" | "KeyboardInterrupt"
+            | "OSError" | "IOError" | "FileNotFoundError" | "FileExistsError" | "IsADirectoryError" | "NotADirectoryError" | "PermissionError"
     )
 }
 
@@ -1402,5 +1464,7 @@ fn catches(kinds: &[Name], kind: &str) -> bool {
             || (k == "Exception" && kind != "KeyboardInterrupt")
             || (k == "ArithmeticError" && matches!(kind, "ZeroDivisionError" | "OverflowError"))
             || (k == "LookupError" && matches!(kind, "IndexError" | "KeyError"))
+            || (matches!(k, "OSError" | "IOError" | "EnvironmentError")
+                && matches!(kind, "OSError" | "FileNotFoundError" | "FileExistsError" | "IsADirectoryError" | "NotADirectoryError" | "PermissionError"))
     })
 }

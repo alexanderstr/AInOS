@@ -20,6 +20,9 @@ use core::arch::aarch64::*;
 /// Numbers per Q8_0 block, and bytes per weight block (2-byte scale + 32 bytes).
 pub const BLOCK: usize = 32;
 pub const Q8_BLOCK_BYTES: usize = 34;
+/// Q4_0 block: 2-byte scale + 16 bytes holding 32 four-bit numbers.
+/// Byte j holds weight j (low half) and weight j+16 (high half); value = nibble - 8.
+pub const Q4_BLOCK_BYTES: usize = 18;
 
 // ---------------------------------------------------------------------------
 // 32-bit float dot product
@@ -121,6 +124,74 @@ unsafe fn dot_q8_neon(row: *const u8, xq: *const i8, xs: *const f32, blocks: usi
     }
 }
 
+/// Dot product of one row of Q4_0 weights with a quantized input vector.
+#[inline]
+pub fn dot_q4(row: &[u8], x: &QuantizedVec) -> f32 {
+    let blocks = row.len() / Q4_BLOCK_BYTES;
+    assert!(x.scales.len() >= blocks);
+    // Safety: see `dot_f32`; the assert keeps all reads in bounds.
+    unsafe { dot_q4_neon(row.as_ptr(), x.q.as_ptr(), x.scales.as_ptr(), blocks) }
+}
+
+#[target_feature(enable = "neon,dotprod")]
+unsafe fn dot_q4_neon(row: *const u8, xq: *const i8, xs: *const f32, blocks: usize) -> f32 {
+    unsafe {
+        let mask = vdupq_n_u8(0x0F);
+        let eight = vdupq_n_s8(8);
+        let mut sum = vdupq_n_f32(0.0);
+        for b in 0..blocks {
+            let block = row.add(b * Q4_BLOCK_BYTES);
+            let w_scale = f16_to_f32(u16::from_le_bytes([*block, *block.add(1)]));
+            let packed = vld1q_u8(block.add(2));
+            // Unpack: low halves are weights 0..16, high halves weights 16..32.
+            let low = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(packed, mask)), eight);
+            let high = vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(packed, 4)), eight);
+            let x0 = vld1q_s8(xq.add(b * BLOCK));
+            let x1 = vld1q_s8(xq.add(b * BLOCK + 16));
+            let ints = vdotq_s32(vdotq_s32(vdupq_n_s32(0), low, x0), high, x1);
+            sum = vmlaq_n_f32(sum, vcvtq_f32_s32(ints), w_scale * *xs.add(b));
+        }
+        vaddvq_f32(sum)
+    }
+}
+
+/// The same computation, one number at a time (for tests).
+pub fn dot_q4_reference(row: &[u8], x: &QuantizedVec) -> f32 {
+    let mut total = 0.0;
+    for (b, block) in row.chunks_exact(Q4_BLOCK_BYTES).enumerate() {
+        let w_scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        let mut ints = 0i32;
+        for j in 0..16 {
+            let byte = block[2 + j];
+            ints += ((byte & 0x0F) as i32 - 8) * x.q[b * BLOCK + j] as i32;
+            ints += ((byte >> 4) as i32 - 8) * x.q[b * BLOCK + 16 + j] as i32;
+        }
+        total += ints as f32 * w_scale * x.scales[b];
+    }
+    total
+}
+
+/// 32-bit float → 16-bit float (round to nearest), for building Q8_0 scales.
+pub fn f32_to_f16(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32 - 127 + 15;
+    let mant = bits & 0x7F_FFFF;
+    if exp >= 31 {
+        return sign | 0x7C00; // too big: infinity
+    }
+    if exp <= 0 {
+        if exp < -10 {
+            return sign; // too small: zero
+        }
+        let m = (mant | 0x80_0000) >> (1 - exp);
+        return sign | ((m + 0x1000) >> 13) as u16;
+    }
+    let h = (sign as u32) | ((exp as u32) << 10) | (mant >> 13);
+    // round to nearest
+    (h + ((mant >> 12) & 1)) as u16
+}
+
 /// The same computation, one number at a time (for tests).
 pub fn dot_q8_reference(row: &[u8], x: &QuantizedVec) -> f32 {
     let mut total = 0.0;
@@ -186,6 +257,31 @@ mod tests {
             xq.quantize(&x);
             let (fast, slow) = (dot_q8(&row, &xq), dot_q8_reference(&row, &xq));
             assert!((fast - slow).abs() <= 1e-3 * (1.0 + slow.abs()), "n={n}: {fast} vs {slow}");
+        }
+    }
+
+    #[test]
+    fn q4_dot_matches_reference() {
+        let mut seed = 11;
+        for n in [32, 2048, 11008] {
+            let mut row = Vec::new();
+            for _ in 0..n / BLOCK {
+                row.extend_from_slice(&0x211Fu16.to_le_bytes());
+                row.extend((0..16).map(|_| ((noise(&mut seed) + 1.0) * 127.0) as u8));
+            }
+            let x: Vec<f32> = (0..n).map(|_| noise(&mut seed) * 3.0).collect();
+            let mut xq = QuantizedVec::new(n);
+            xq.quantize(&x);
+            let (fast, slow) = (dot_q4(&row, &xq), dot_q4_reference(&row, &xq));
+            assert!((fast - slow).abs() <= 1e-3 * (1.0 + slow.abs()), "n={n}: {fast} vs {slow}");
+        }
+    }
+
+    #[test]
+    fn f16_round_trip() {
+        for x in [0.0f32, 1.0, -2.5, 0.0123, 65504.0, 1e-5, 0.3333] {
+            let back = f16_to_f32(f32_to_f16(x));
+            assert!((back - x).abs() <= x.abs() * 1e-3 + 1e-7, "{x} -> {back}");
         }
     }
 

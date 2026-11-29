@@ -1,4 +1,9 @@
-//! Built-in library modules: math, random, time, sys, string.
+//! Built-in library modules: math, random, time, sys, string, os (+ os.path),
+//! and the file functions behind open().
+//!
+//! Files: the disk is reached only through the Host (`host.call("os", ...)`),
+//! and only if the program has the "files" capability (manifest `requires`).
+//! Pure path helpers (os.path.join, basename...) need no capability.
 //!
 //! They behave like Python's own modules of the same name (the parts AI-written
 //! programs commonly use), so `import math` / `from random import randint`
@@ -11,6 +16,7 @@ use crate::value::{Value, number};
 use crate::{Error, ErrorKind};
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 type R<T> = Result<T, Error>;
@@ -25,7 +31,14 @@ const FUNCTIONS: &[&str] = &[
     "random.sample", "random.seed",
     "time.time", "time.sleep", "time.monotonic", "time.perf_counter",
     "sys.exit",
+    "os.listdir", "os.mkdir", "os.makedirs", "os.remove", "os.unlink", "os.rmdir", "os.rename", "os.getcwd",
+    "os.chdir", "os.system",
+    "os.path.join", "os.path.basename", "os.path.dirname", "os.path.splitext", "os.path.split", "os.path.exists",
+    "os.path.isdir", "os.path.isfile", "os.path.getsize", "os.path.abspath",
 ];
+
+/// Modules that can be imported (os.path counts as its own module).
+const ALL_MODULES: [&str; 7] = ["math", "random", "time", "sys", "string", "os", "os.path"];
 
 /// Constants: (module, name, value).
 fn constant(module: &str, name: &str) -> Option<Value> {
@@ -45,6 +58,14 @@ fn constant(module: &str, name: &str) -> Option<Value> {
         ("string", "whitespace") => Value::str(" \t\n\r\x0b\x0c"),
         ("sys", "maxsize") => Value::Int(i64::MAX),
         ("sys", "platform") => Value::str("seedos"),
+        ("sys", "argv") => Value::list(alloc::vec![Value::str("program")]),
+        ("os", "path") => Value::Lib("os.path"),
+        ("os", "sep") => Value::str("/"),
+        ("os", "name") => Value::str("posix"),
+        ("os", "linesep") => Value::str("\n"),
+        ("os", "curdir") => Value::str("."),
+        ("os", "pardir") => Value::str(".."),
+        ("os.path", "sep") => Value::str("/"),
         _ => return None,
     })
 }
@@ -53,7 +74,8 @@ const CONSTANTS: &[(&str, &str)] = &[
     ("math", "pi"), ("math", "e"), ("math", "tau"), ("math", "inf"), ("math", "nan"),
     ("string", "ascii_lowercase"), ("string", "ascii_uppercase"), ("string", "ascii_letters"), ("string", "digits"),
     ("string", "hexdigits"), ("string", "octdigits"), ("string", "punctuation"), ("string", "whitespace"),
-    ("sys", "maxsize"), ("sys", "platform"),
+    ("sys", "maxsize"), ("sys", "platform"), ("sys", "argv"),
+    ("os", "path"), ("os", "sep"), ("os", "name"), ("os", "linesep"), ("os", "curdir"), ("os", "pardir"), ("os.path", "sep"),
 ];
 
 /// `module.name` as a value (a constant or a function), if it exists.
@@ -63,7 +85,7 @@ pub(crate) fn member(module: &str, name: &str) -> Option<Value> {
     }
     FUNCTIONS
         .iter()
-        .find(|f| f.split_once('.') == Some((module, name)))
+        .find(|f| f.rsplit_once('.') == Some((module, name)))
         .map(|f| Value::Builtin(f))
 }
 
@@ -75,7 +97,7 @@ pub(crate) fn members(module: &'static str) -> Vec<(&'static str, Value)> {
         .map(|(m, n)| (*n, constant(m, n).unwrap()))
         .collect();
     for f in FUNCTIONS {
-        if let Some((m, n)) = f.split_once('.') {
+        if let Some((m, n)) = f.rsplit_once('.') {
             if m == module {
                 out.push((n, Value::Builtin(f)));
             }
@@ -86,7 +108,7 @@ pub(crate) fn members(module: &'static str) -> Vec<(&'static str, Value)> {
 
 /// The module name as a 'static str.
 pub(crate) fn module(name: &str) -> Option<&'static str> {
-    crate::MODULES.iter().copied().find(|m| *m == name)
+    ALL_MODULES.iter().copied().find(|m| *m == name)
 }
 
 impl Interp<'_> {
@@ -311,8 +333,239 @@ impl Interp<'_> {
                 Err(Error { kind: ErrorKind::Stopped, line: self.line, message: "exit".into() })
             }
 
+            // ---- os.path: pure helpers (no disk access) ----
+            ("os.path", "join") => {
+                let mut out = String::new();
+                for a in &args {
+                    let part = match a {
+                        Value::Str(s) => s.clone(),
+                        v => return Err(self.err("TypeError", &format!("join() needs strings, not {}", v.type_name()))),
+                    };
+                    if part.starts_with('/') {
+                        out = String::from(&*part);
+                    } else {
+                        if !out.is_empty() && !out.ends_with('/') {
+                            out.push('/');
+                        }
+                        out.push_str(&part);
+                    }
+                }
+                Ok(Value::str(&out))
+            }
+            ("os.path", "basename" | "dirname" | "split") => {
+                let p = self.str_arg(&args, 0, &full)?;
+                let (dir, base) = match p.rfind('/') {
+                    Some(0) => ("/", &p[1..]),
+                    Some(i) => (&p[..i], &p[i + 1..]),
+                    None => ("", &*p),
+                };
+                Ok(match func {
+                    "basename" => Value::str(base),
+                    "dirname" => Value::str(dir),
+                    _ => Value::list(alloc::vec![Value::str(dir), Value::str(base)]),
+                })
+            }
+            ("os.path", "splitext") => {
+                let p = self.str_arg(&args, 0, &full)?;
+                let name_start = p.rfind('/').map_or(0, |i| i + 1);
+                let (root, ext) = match p[name_start..].rfind('.') {
+                    Some(i) if i > 0 => p.split_at(name_start + i),
+                    _ => (&*p, ""),
+                };
+                Ok(Value::list(alloc::vec![Value::str(root), Value::str(ext)]))
+            }
+
+            // ---- os / os.path on the disk: through the Host, needs "files" ----
+            ("os" | "os.path", _) if func != "system" => {
+                self.need_files(&full)?;
+                let mut call_args = args.clone();
+                if let Some((_, v)) = kwargs.iter().find(|(k, _)| &**k == "exist_ok") {
+                    call_args.push(Value::Bool(v.truthy()));
+                }
+                let name = if module == "os.path" { format!("path.{func}") } else { String::from(func) };
+                let name = if name == "unlink" { String::from("remove") } else { name };
+                self.sync_files()?;
+                self.host.call("os", &name, &call_args).map_err(|e| self.host_error(&e))
+            }
+            ("os", "system") => {
+                // Only "clear"/"cls" do something: clear the screen.
+                let cmd = self.str_arg(&args, 0, &full)?;
+                self.host.call("os", "system", &[Value::Str(cmd)]).or(Ok(Value::Int(1)))
+            }
+
             _ => Err(self.err("AttributeError", &format!("module '{module}' has no attribute '{func}'"))),
         }
+    }
+
+    fn str_arg(&self, args: &[Value], i: usize, func: &str) -> R<Rc<str>> {
+        match args.get(i) {
+            Some(Value::Str(s)) => Ok(s.clone()),
+            Some(v) => Err(self.err("TypeError", &format!("{func}() needs a string, not {}", v.type_name()))),
+            None => Err(self.err("TypeError", &format!("{func}() is missing an argument"))),
+        }
+    }
+
+    /// The program must have the "files" capability to touch the disk.
+    fn need_files(&self, what: &str) -> R<()> {
+        if self.allowed(crate::FILES) {
+            Ok(())
+        } else {
+            Err(self.err("PermissionError", &format!("{what}: this program may not use files (it needs \"files\" in its manifest's requires)")))
+        }
+    }
+
+    /// Turn a Host error "FileNotFoundError: ..." into the matching exception.
+    pub(crate) fn host_error(&self, msg: &str) -> Error {
+        match msg.split_once(": ") {
+            Some((kind, rest)) if kind.ends_with("Error") && !kind.contains(' ') => self.err(kind, rest),
+            _ => self.err("OSError", msg),
+        }
+    }
+
+    // ---- files ----
+
+    /// `open(path, mode)`: read the file (or start empty) and return a file object.
+    pub(crate) fn open_file(&mut self, path: &str, mode: &str) -> R<Value> {
+        self.need_files("open()")?;
+        let kind = if mode.contains('w') {
+            'w'
+        } else if mode.contains('a') {
+            'a'
+        } else if mode.contains('r') || mode.is_empty() {
+            'r'
+        } else {
+            return Err(self.err("ValueError", &format!("invalid mode: '{mode}'")));
+        };
+        self.sync_files()?;
+        let text = match kind {
+            'w' => String::new(),
+            _ => match self.host.call("io", "read", &[Value::str(path)]) {
+                Ok(Value::Str(s)) => String::from(&*s),
+                Ok(_) => String::new(),
+                Err(e) if kind == 'a' && e.starts_with("FileNotFoundError") => String::new(),
+                Err(e) => return Err(self.host_error(&e)),
+            },
+        };
+        let pos = if kind == 'a' { text.len() } else { 0 };
+        let file = Rc::new(core::cell::RefCell::new(crate::value::FileState {
+            path: String::from(path),
+            mode: kind,
+            text,
+            pos,
+            changed: kind == 'w', // "w" creates/empties the file even if nothing is written
+            closed: false,
+        }));
+        self.open_files.push(file.clone());
+        Ok(Value::File(file))
+    }
+
+    /// Write every open file that has changes, so the disk is up to date
+    /// before the program looks at it (like Python writing unreferenced files).
+    fn sync_files(&mut self) -> R<()> {
+        for f in self.open_files.clone() {
+            let (path, text) = {
+                let mut st = f.borrow_mut();
+                if !st.changed || st.closed {
+                    continue;
+                }
+                st.changed = false;
+                (st.path.clone(), st.text.clone())
+            };
+            self.host.call("io", "write", &[Value::str(&path), Value::str(&text)]).map_err(|e| self.host_error(&e))?;
+        }
+        Ok(())
+    }
+
+    /// Write the file to disk (if it changed) and mark it closed.
+    pub(crate) fn close_file(&mut self, f: &Rc<core::cell::RefCell<crate::value::FileState>>) -> R<()> {
+        let (path, text) = {
+            let mut st = f.borrow_mut();
+            if st.closed {
+                return Ok(());
+            }
+            st.closed = true;
+            if !st.changed {
+                return Ok(());
+            }
+            (st.path.clone(), st.text.clone())
+        };
+        self.open_files.retain(|o| !Rc::ptr_eq(o, f));
+        self.host.call("io", "write", &[Value::str(&path), Value::str(&text)]).map(|_| ()).map_err(|e| self.host_error(&e))
+    }
+
+    pub(crate) fn file_method(&mut self, f: &Rc<core::cell::RefCell<crate::value::FileState>>, name: &str, args: &[Value]) -> R<Value> {
+        if name == "close" {
+            self.close_file(f)?;
+            return Ok(Value::None);
+        }
+        let mut st = f.borrow_mut();
+        if st.closed {
+            return Err(self.err("ValueError", "I/O operation on closed file."));
+        }
+        let can_read = st.mode == 'r';
+        let can_write = st.mode != 'r';
+        let not = |what: &str| self.err("OSError", &format!("not {what}able (file opened with mode '{}')", st.mode));
+        Ok(match name {
+            "read" => {
+                if !can_read {
+                    return Err(not("read"));
+                }
+                let rest = &st.text[st.pos..];
+                let n = match args.first() {
+                    Some(Value::Int(n)) if *n >= 0 => rest.char_indices().nth(*n as usize).map_or(rest.len(), |(i, _)| i),
+                    _ => rest.len(),
+                };
+                let out = Value::str(&rest[..n]);
+                st.pos += n;
+                out
+            }
+            "readline" => {
+                if !can_read {
+                    return Err(not("read"));
+                }
+                let rest = &st.text[st.pos..];
+                let n = rest.find('\n').map_or(rest.len(), |i| i + 1);
+                let out = Value::str(&rest[..n]);
+                st.pos += n;
+                out
+            }
+            "readlines" => {
+                if !can_read {
+                    return Err(not("read"));
+                }
+                let rest = String::from(&st.text[st.pos..]);
+                st.pos = st.text.len();
+                Value::list(rest.split_inclusive('\n').map(Value::str).collect())
+            }
+            "write" => {
+                if !can_write {
+                    return Err(not("writ"));
+                }
+                let text = match args.first() {
+                    Some(Value::Str(s)) => s.clone(),
+                    Some(v) => return Err(self.err("TypeError", &format!("write() argument must be str, not {}", v.type_name()))),
+                    None => return Err(self.err("TypeError", "write() is missing an argument")),
+                };
+                st.text.push_str(&text);
+                st.pos = st.text.len();
+                st.changed = true;
+                Value::Int(text.chars().count() as i64)
+            }
+            "writelines" => {
+                if !can_write {
+                    return Err(not("writ"));
+                }
+                drop(st);
+                for line in self.iterate(args.first().unwrap_or(&Value::list(Vec::new())))? {
+                    let mut st = f.borrow_mut();
+                    st.text.push_str(&line.display());
+                    st.changed = true;
+                }
+                Value::None
+            }
+            "flush" => Value::None,
+            _ => return Err(self.err("AttributeError", &format!("files have no method '{name}'"))),
+        })
     }
 
     /// Run `import ...` / `from ... import ...`.

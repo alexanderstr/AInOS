@@ -4,13 +4,18 @@ use crate::{ErrorKind, Host, run};
 use std::string::String;
 use std::vec::Vec;
 
-/// A pretend system: collects printed text, answers input() from a list.
+/// A pretend system: collects printed text, answers input() from a list,
+/// keeps files in memory.
 struct TestHost {
     out: String,
     inputs: Vec<&'static str>,
+    fs: crate::memfs::MemoryFs,
 }
 
 impl Host for TestHost {
+    fn call(&mut self, module: &str, function: &str, args: &[crate::Value]) -> Result<crate::Value, String> {
+        self.fs.call(module, function, args)
+    }
     fn print(&mut self, text: &str) {
         self.out.push_str(text);
     }
@@ -27,8 +32,13 @@ impl Host for TestHost {
 }
 
 fn output(src: &str, inputs: &[&'static str]) -> String {
-    let mut host = TestHost { out: String::new(), inputs: inputs.to_vec() };
-    if let Err(e) = run(src, &mut host, &[]) {
+    output_with(src, inputs, &[])
+}
+
+/// Like `output`, with capabilities (e.g. ["files"]).
+fn output_with(src: &str, inputs: &[&'static str], caps: &[&str]) -> String {
+    let mut host = TestHost { out: String::new(), inputs: inputs.to_vec(), fs: crate::memfs::MemoryFs::new() };
+    if let Err(e) = run(src, &mut host, caps) {
         host.out.push_str(&std::format!("<error: {e}>"));
     }
     host.out
@@ -221,7 +231,7 @@ print('before exit')
 sys.exit()
 print('never printed')
 ";
-    let mut host = TestHost { out: String::new(), inputs: Vec::new() };
+    let mut host = TestHost { out: String::new(), inputs: Vec::new(), fs: crate::memfs::MemoryFs::new() };
     let err = run(src, &mut host, &[]).unwrap_err();
     assert_eq!(host.out, "0123456789 52 !\"#$%\nTrue\nbefore exit\n");
     assert_eq!(err.kind, ErrorKind::Stopped);
@@ -229,9 +239,10 @@ print('never printed')
 
 #[test]
 fn unavailable_imports_are_explained() {
-    let msg = crate::check("import os\nprint(1)").unwrap_err().to_string();
-    assert_eq!(msg, "line 1: SyntaxError: 'import os' is not available in SeedOS programs. Available: math, random, time, sys, string");
-    assert!(crate::check("from os.path import join").unwrap_err().message.contains("'import os.path' is not available"));
+    let msg = crate::check("import socket\nprint(1)").unwrap_err().to_string();
+    assert_eq!(msg, "line 1: SyntaxError: 'import socket' is not available in SeedOS programs. Available: math, random, time, sys, string, os");
+    assert!(crate::check("from os.path import join").is_ok());
+    assert!(crate::check("import xml.dom").unwrap_err().message.contains("'import xml.dom' is not available"));
     assert!(output("from math import nope", &[]).contains("ImportError: cannot import name 'nope' from 'math'"));
 }
 
@@ -243,14 +254,80 @@ fn main_guard_works() {
 
 #[test]
 fn endless_loops_are_stopped() {
-    let mut host = TestHost { out: String::new(), inputs: Vec::new() };
+    let mut host = TestHost { out: String::new(), inputs: Vec::new(), fs: crate::memfs::MemoryFs::new() };
     let err = crate::run_with_limit("while True:\n    pass", &mut host, &[], 10_000).unwrap_err();
     assert!(matches!(err.kind, ErrorKind::Runtime(_)) && err.message.contains("step limit"));
 }
 
 #[test]
 fn input_end_stops_the_program() {
-    let mut host = TestHost { out: String::new(), inputs: Vec::new() };
+    let mut host = TestHost { out: String::new(), inputs: Vec::new(), fs: crate::memfs::MemoryFs::new() };
     let err = run("x = input('? ')", &mut host, &[]).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Stopped);
+}
+
+#[test]
+fn files_with_open() {
+    let src = "
+with open('notes.txt', 'w') as f:
+    f.write('first line\\n')
+    f.write('second line\\n')
+with open('notes.txt') as f:
+    print(repr(f.read()))
+f = open('notes.txt', 'a')
+f.write('third\\n')
+f.close()
+for line in open('notes.txt'):
+    print(line.strip())
+lines = open('notes.txt').readlines()
+print(len(lines), lines[0].strip())
+try:
+    open('missing.txt')
+except FileNotFoundError as e:
+    print('missing:', e)
+";
+    assert_eq!(
+        output_with(src, &[], &["files"]),
+        "'first line\\nsecond line\\n'\nfirst line\nsecond line\nthird\n3 first line\nmissing: [Errno 2] No such file or directory: '/missing.txt'\n"
+    );
+}
+
+#[test]
+fn os_module() {
+    let src = "
+import os
+from os.path import join, splitext
+os.mkdir('home')
+os.makedirs('home/docs/old', exist_ok=True)
+open(join('home', 'a.txt'), 'w').write('hello')
+print(sorted(os.listdir('home')), os.path.exists('home/a.txt'), os.path.isdir('home/docs'), os.path.getsize('home/a.txt'))
+os.rename('home/a.txt', 'home/docs/b.txt')
+os.chdir('home/docs')
+print(os.getcwd(), os.listdir(), os.path.basename('/x/y/z.py'), os.path.dirname('/x/y/z.py'), splitext('report.final.txt'))
+os.remove('b.txt')
+os.rmdir('old')
+print(os.listdir('.'), os.name, os.sep)
+try:
+    os.mkdir('/home')
+except FileExistsError:
+    print('exists')
+try:
+    os.remove('/nope')
+except OSError as e:
+    print('oserror ok')
+";
+    assert_eq!(
+        output_with(src, &[], &["files"]),
+        "['a.txt', 'docs'] True True 5\n/home/docs ['b.txt', 'old'] z.py /x/y ['report.final', '.txt']\n[] posix /\nexists\noserror ok\n"
+    );
+}
+
+#[test]
+fn files_need_permission() {
+    let out = output("open('x.txt', 'w')", &[]);
+    assert!(out.contains("PermissionError") && out.contains("needs \"files\""), "{out}");
+    let out = output("import os\nprint(os.listdir())", &[]);
+    assert!(out.contains("PermissionError"), "{out}");
+    // Pure path helpers need no permission.
+    assert_eq!(output("import os\nprint(os.path.join('a', 'b'))", &[]), "a/b\n");
 }
