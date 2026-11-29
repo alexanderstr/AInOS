@@ -71,6 +71,7 @@ COMMON="
   -drive if=none,id=data,format=raw,file=build/data.img
   -device virtio-blk-device,drive=data
   -device virtio-rng-device
+  -netdev user,id=net0 -device virtio-net-device,netdev=net0
   -global virtio-mmio.force-legacy=false
 "
 

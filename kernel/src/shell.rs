@@ -2,7 +2,7 @@
 //! hand it to the AI as a plain-language request.
 
 use crate::ai::{self, Brain};
-use crate::{apps, clock, console, heap, rng, storage};
+use crate::{apps, clock, console, heap, net, rng, storage};
 use aex::Aex;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -40,6 +40,7 @@ pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
             "mem" => mem(info),
             "date" => date(),
             "random" => random(),
+            "net" => network(),
             "crash" => crash(),
             // A program's name runs it: "calculator"
             name if arg.is_empty() && storage::with(|d| Ok(d.exists(&apps::path_of(name)))).unwrap_or(false) => apps::run(name),
@@ -61,6 +62,7 @@ fn help() {
     say!("  mv <from> <to>    rename or move               inspect <file> show an AEX file");
     say!("  boot              files preloaded at boot      mem            memory map and heap");
     say!("  date              the date and time (UTC)      random         random numbers from the Mac");
+    say!("  net               network card: test it, show packet counts");
     say!("  clear             clear the screen             crash          test the crash handler");
     say!("In a program: type quit (or press Ctrl-C) to go back to seed>.");
 }
@@ -81,6 +83,26 @@ fn random() {
     say!("16 random bytes: {hex}");
     let n = u64::from_le_bytes(bytes[..8].try_into().unwrap());
     say!("dice roll: {}", n % 6 + 1);
+}
+
+fn network() {
+    let Some(mac) = net::mac() else {
+        return say!("net: no network card (virtio-net) found");
+    };
+    say!("Network card: virtio-net, MAC {}", net::format_mac(&mac));
+    // Test: ask "who has 10.0.2.2?" (QEMU's pretend router) and wait for its answer.
+    let start = crate::timer::ticks();
+    match net::arp_lookup([10, 0, 2, 2], 2.0) {
+        Some(who) => say!(
+            "Test: asked \"who has 10.0.2.2?\" - the router answered: {} ({:.1} ms)",
+            net::format_mac(&who),
+            crate::timer::seconds_since(start) * 1000.0
+        ),
+        None => say!("Test: asked \"who has 10.0.2.2?\" - no answer within 2 seconds"),
+    }
+    if let Some(s) = net::stats() {
+        say!("Packets: {} sent ({} bytes), {} received ({} bytes)", s.sent, s.bytes_sent, s.received, s.bytes_received);
+    }
 }
 
 fn ls(path: &str) {

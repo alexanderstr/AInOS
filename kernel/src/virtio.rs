@@ -11,7 +11,7 @@
 //!   device), used ring (requests the device finished).
 //!
 //! This file has the shared parts (Device, Queue) and the disk driver
-//! (VirtioBlk). rng.rs is the random number device.
+//! (VirtioBlk). rng.rs is the random number device, net.rs the network card.
 
 use crate::timer;
 use alloc::boxed::Box;
@@ -24,6 +24,7 @@ const MMIO_SLOTS: usize = 32;
 const MMIO_STRIDE: usize = 0x200;
 
 /// Device kinds (the DEVICE_ID register).
+pub const NETWORK: u32 = 1;
 pub const BLOCK: u32 = 2;
 pub const ENTROPY: u32 = 4;
 
@@ -134,6 +135,11 @@ impl Device {
     /// Read a 32-bit device-specific setting.
     pub fn config(&self, off: usize) -> u32 {
         self.read(CONFIG + off)
+    }
+
+    /// Read one byte of the device-specific settings (e.g. a MAC address).
+    pub fn config_byte(&self, off: usize) -> u8 {
+        unsafe { read_volatile((self.base + CONFIG + off) as *const u8) }
     }
 }
 

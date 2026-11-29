@@ -29,6 +29,7 @@ mod clock;
 mod console;
 mod exceptions;
 mod heap;
+mod net;
 mod rng;
 mod shell;
 mod smp;
@@ -92,6 +93,7 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     let cores = smp::start_cores() + 1;
     let disk = storage::init();
     let random = rng::init();
+    let network = net::init();
 
     // Finish the boot splash: start the language model while it's visible.
     let brain = ai::start(info);
@@ -112,6 +114,10 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         None => say!("Clock: none (no PL031 clock chip)."),
     }
     say!("Random numbers: {}.", if random { "virtio-rng (from the Mac)" } else { "none (no virtio-rng device)" });
+    match network {
+        Some(mac) => say!("Network card: virtio-net, MAC {}.", net::format_mac(&mac)),
+        None => say!("Network card: none (no virtio-net device)."),
+    }
     ai::describe(&brain);
     say!("Type what you want, or 'help'. (Type in the terminal: the serial console.)\n");
 
