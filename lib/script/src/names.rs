@@ -44,7 +44,7 @@ pub fn check(program: &[Stmt]) -> Result<(), Error> {
 
 /// Names that exist without being defined: set by the interpreter, or
 /// capability modules a program may get from its manifest.
-const BUILT_IN: [&str; 3] = ["__name__", "files", "console"];
+const BUILT_IN: [&str; 4] = ["__name__", "files", "console", "screen"];
 
 struct Walker {
     /// Every name the program gives a value to (imports, assignments, defs...).

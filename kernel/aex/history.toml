@@ -65,3 +65,11 @@ prompts = [
   "implement step 4",
 ]
 summary = "Several apps at once: each app is a task with its own 2 MB stack (cooperative switching: input(), sleep() and a 20 ms time slice hand control back). The chat stays usable while apps run; a tab per app with an x to close; F1..F9 to switch; chat commands running / close <app> / switch to <app>."
+
+[[history]]
+version = "0.8.0"
+parent  = "0.7.0"
+prompts = [
+  "implement step 5 and then we test",
+]
+summary = "Graphic apps: the screen module (width, height, clear, rect, line, text, key, click) with requires = [\"screen\"]; each graphic app draws into its own picture, shown whenever it pauses; keys and clicks are queued per app. The builder teaches the model the API; `import screen` is accepted."

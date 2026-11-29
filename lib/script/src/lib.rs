@@ -71,6 +71,10 @@ pub const MODULES: [&str; 6] = ["math", "random", "time", "sys", "string", "os"]
 /// `open()` and the parts of `os` that touch the disk.
 pub const FILES: &str = "files";
 
+/// Capability for graphics: the `screen` module (drawing, keys, clicks),
+/// which the Host provides.
+pub const SCREEN: &str = "screen";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ErrorKind {
     /// The program text is not valid (found before running).

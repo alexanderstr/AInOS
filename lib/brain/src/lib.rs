@@ -155,6 +155,12 @@ Files: use open() (also with open(...) as f) and os: listdir, mkdir, remove, ren
 The disk has the folders /home (the user's files), /apps (programs) and /system.
 Programs run in a text console: read a line with input() and show text with print().
 Interactive programs should keep running in a loop; SeedOS ends them when the user types quit.
+For graphics and games use the screen module (no import): screen.width(), screen.height() in pixels;
+screen.clear(color); screen.rect(x, y, w, h, color); screen.line(x1, y1, x2, y2, color);
+screen.text(x, y, text, color) with 12x16-pixel letters; screen.key(seconds) waits at most that long
+for a key and returns its name ('a', 'up', 'down', 'left', 'right', 'space', 'enter', 'esc') or '' if none;
+screen.click(seconds) returns [x, y] or None. Colors: 'black', 'white', 'red', 'green', 'blue', 'yellow',
+'orange', 'gray'. A game loop: draw the frame, then k = screen.key(0.05), then move things.
 Catch bad input with try/except and print a helpful message instead of crashing.
 Keep the program short and simple. Do not repeat these instructions in the code.
 Write the complete program in one ```python code block. Do not explain it.";
@@ -182,6 +188,9 @@ pub fn needs(source: &str) -> Vec<&'static str> {
     });
     if uses_files {
         caps.push(script::FILES);
+    }
+    if source.contains("screen.") {
+        caps.push(script::SCREEN);
     }
     caps
 }
@@ -378,6 +387,16 @@ fn trial_run(code: &str) -> Result<(), script::Error> {
             None // "no more input": the program stops here
         }
         fn call(&mut self, module: &str, function: &str, args: &[script::Value]) -> Result<script::Value, String> {
+            if module == script::SCREEN {
+                // A pretend screen: drawing does nothing, nobody presses keys.
+                return Ok(match function {
+                    "width" => script::Value::Int(1000),
+                    "height" => script::Value::Int(360),
+                    "key" => script::Value::str(""),
+                    "clear" | "rect" | "line" | "text" | "click" => script::Value::None,
+                    _ => return Err(alloc::format!("AttributeError: screen has no '{function}'")),
+                });
+            }
             self.0.call(module, function, args)
         }
     }
@@ -385,7 +404,7 @@ fn trial_run(code: &str) -> Result<(), script::Error> {
     for d in ["/home", "/apps", "/system"] {
         disk.dirs.insert(String::from(d));
     }
-    match script::run_with_limit(code, &mut Trial(disk), &[script::FILES], 2_000_000) {
+    match script::run_with_limit(code, &mut Trial(disk), &[script::FILES, script::SCREEN], 2_000_000) {
         Ok(()) => Ok(()),
         Err(e) if e.kind == script::ErrorKind::Stopped => Ok(()), // reached input(): fine
         Err(e) if e.message.contains("step limit") => Ok(()),     // still busy: fine

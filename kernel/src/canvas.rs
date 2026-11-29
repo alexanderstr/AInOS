@@ -190,6 +190,19 @@ impl Canvas {
         self.mark(r);
     }
 
+    /// Paint a picture (`w` pixels wide, colors as 0xRRGGBB) into `r`.
+    pub fn blit_rgb(&mut self, r: Rect, px: &[u32], w: usize) {
+        let r = r.intersect(&self.bounds());
+        for y in 0..r.h {
+            let src = &px[y * w..y * w + r.w.min(w)];
+            let row = (r.y + y) * self.width + r.x;
+            for (x, &c) in src.iter().enumerate() {
+                self.back[row + x] = self.pack(Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+            }
+        }
+        self.mark(r);
+    }
+
     /// Copy what changed to the real screen, then put the pointer back on top.
     pub fn flush(&mut self) {
         let d = self.dirty.intersect(&self.bounds());

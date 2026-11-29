@@ -71,5 +71,5 @@ controls the OS (the existing router); apps run in the panel below.
 - [x] 2. Drawing engine: back buffer, dirty-rectangle flush, clipping, mouse pointer (`kernel/src/canvas.rs`)
 - [x] 3. Rust graphic shell (`kernel/src/desktop.rs`): chat + input box, tabs (click / F1 / F2), app panel, focus (Tab / click), scrolling (wheel / PgUp / PgDn); one app at a time. Plain text console kept as fallback
 - [x] 4. Several apps at once (`kernel/src/tasks.rs`): one 2 MB stack per app; input(), sleep() and a 20 ms time slice switch back to the shell; chat usable while apps run; tab per app with x to close, F1..F9; `running`, `close <app>`, `switch to <app>`
-- [ ] 5. Graphic apps: `screen` module (clear, rect, text, line, key, click, wait), `requires = ["screen"]` — Milestone 2's file manager as the first one
+- [x] 5. Graphic apps (`kernel/src/appscreen.rs`): `screen` module — width, height, clear, rect, line, text, key(seconds), click(seconds); `requires = ["screen"]` (added by the builder); picture shown whenever the app pauses. Qwen 3B wrote a working arrow-key game on the first try
 - [ ] 6. The shell's layout and behavior as an AEX program (`/system/shell.aex`), Rust shell as safe mode, automatic rollback, recovery key

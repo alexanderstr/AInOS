@@ -224,6 +224,9 @@ impl KernelHost {
 
 impl Host for KernelHost {
     fn call(&mut self, module: &str, function: &str, args: &[Value]) -> Result<Value, String> {
+        if module == script::SCREEN {
+            return crate::appscreen::call(function, args); // graphics (needs "screen" in requires)
+        }
         if (module, function) == ("os", "system") {
             // Only clearing the screen is supported (programs use it to redraw).
             let cmd = match args.first() {

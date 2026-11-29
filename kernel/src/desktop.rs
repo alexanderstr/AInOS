@@ -272,7 +272,25 @@ struct AppTab {
     waiting: bool,
     /// What you've typed in its panel so far (sent on Enter).
     typed: Vec<u8>,
+    /// A graphic app's picture (made on its first `screen` call); shown
+    /// instead of the text panel.
+    image: Option<Image>,
+    /// The picture changed since it was last put on screen.
+    image_changed: bool,
+    /// Keys and clicks for a graphic app, until it asks for them.
+    keys: VecDeque<u8>,
+    clicks: VecDeque<(usize, usize)>,
 }
+
+/// A graphic app's picture: `w` × `h` pixels, colors as 0xRRGGBB.
+pub struct Image {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u32>,
+}
+
+/// Keys/clicks waiting for a graphic app: older ones are dropped beyond this.
+const MAX_QUEUED: usize = 64;
 
 /// What a click on the tab bar does.
 #[derive(Clone, Copy)]
@@ -409,7 +427,18 @@ pub fn clear() {
 /// A program was started as task `id`: it gets a tab, the panel and the focus.
 pub fn app_started(id: TaskId, name: &str) {
     let Some(d) = desktop() else { return };
-    d.apps.push(AppTab { id, name: String::from(name), panel: TextPanel::new(d.app_frame.inset(PAD)), running: true, waiting: false, typed: Vec::new() });
+    d.apps.push(AppTab {
+        id,
+        name: String::from(name),
+        panel: TextPanel::new(d.app_frame.inset(PAD)),
+        running: true,
+        waiting: false,
+        typed: Vec::new(),
+        image: None,
+        image_changed: false,
+        keys: VecDeque::new(),
+        clicks: VecDeque::new(),
+    });
     d.view = View::App(id);
     d.focus = Focus::App;
     d.redraw_all();
@@ -418,6 +447,12 @@ pub fn app_started(id: TaskId, name: &str) {
 /// Called by the app's task as it ends: say so in its panel and the chat.
 pub fn app_finished(id: TaskId, message: &str) {
     let Some(d) = desktop() else { return };
+    // A graphic app ends: show its text view again (what it printed, errors).
+    if let Some(app) = d.app_mut(id) {
+        if app.image.take().is_some() && d.view == View::App(id) {
+            d.draw_app_area();
+        }
+    }
     d.set_color(Target::App(id), C_DIM);
     d.write(Target::App(id), message.as_bytes());
     d.set_color(Target::App(id), C_TEXT);
@@ -429,7 +464,9 @@ pub fn app_finished(id: TaskId, message: &str) {
         d.focus = Focus::Chat;
     }
     d.set_color(Target::Chat, C_DIM);
-    d.write(Target::Chat, alloc::format!("[{name} ended]\n").as_bytes());
+    let crashed = message.contains(" crashed: ");
+    let line = if crashed { alloc::format!("[{name}] {}\n", message.trim()) } else { alloc::format!("[{name} ended]\n") };
+    d.write(Target::Chat, line.as_bytes());
     d.set_color(Target::Chat, C_TEXT);
     d.draw_tabs();
     d.draw_focus();
@@ -475,7 +512,40 @@ pub fn run_app(id: TaskId) {
     tasks::run(id);
     let Some(d) = desktop() else { return };
     d.output = previous;
+    d.present(id);
     d.canvas.flush();
+}
+
+// ---- For graphic apps (the `screen` module, see appscreen.rs) ----
+
+/// Size of the picture an app can draw in, in pixels.
+pub fn app_area() -> (usize, usize) {
+    desktop().map_or((0, 0), |d| {
+        let r = d.app_frame.inset(1);
+        (r.w, r.h)
+    })
+}
+
+/// Draw in the running app's picture (made, black, on first use). It
+/// appears on screen when the app next pauses.
+pub fn app_image<R>(f: impl FnOnce(&mut Image) -> R) -> Option<R> {
+    let id = tasks::current()?;
+    let d = desktop()?;
+    let area = d.app_frame.inset(1);
+    let app = d.app_mut(id)?;
+    let image = app.image.get_or_insert_with(|| Image { w: area.w, h: area.h, px: alloc::vec![0; area.w * area.h] });
+    app.image_changed = true;
+    Some(f(image))
+}
+
+/// The oldest key pressed in a graphic app, if any.
+pub fn take_key(id: TaskId) -> Option<u8> {
+    desktop()?.app_mut(id)?.keys.pop_front()
+}
+
+/// The oldest click in a graphic app (picture coordinates), if any.
+pub fn take_click(id: TaskId) -> Option<(usize, usize)> {
+    desktop()?.app_mut(id)?.clicks.pop_front()
 }
 
 /// Close an app's tab; a running app is stopped first (its input() or
@@ -654,7 +724,8 @@ impl Desktop {
         match target {
             Target::Chat => true,
             Target::Home => self.view == View::Home,
-            Target::App(id) => self.view == View::App(id),
+            // A graphic app's text isn't drawn over its picture.
+            Target::App(id) => self.view == View::App(id) && self.apps.iter().any(|a| a.id == id && a.image.is_none()),
         }
     }
 
@@ -741,6 +812,7 @@ impl Desktop {
     fn draw_app_area(&mut self) {
         match self.view {
             View::App(id) => match self.apps.iter().find(|a| a.id == id) {
+                Some(AppTab { image: Some(img), .. }) => self.canvas.blit_rgb(self.app_frame.inset(1), &img.px, img.w),
                 Some(app) => {
                     app.panel.redraw(&mut self.canvas);
                     if app.waiting {
@@ -873,6 +945,15 @@ impl Desktop {
             self.set_focus(Focus::Chat);
         } else if self.app_frame.contains(x, y) {
             self.set_focus(Focus::App);
+            // A click inside a graphic app goes to the app.
+            let area = self.app_frame.inset(1);
+            if let View::App(id) = self.view {
+                if let Some(app) = self.app_mut(id).filter(|a| a.running && a.image.is_some()) {
+                    if area.contains(x, y) && app.clicks.len() < MAX_QUEUED {
+                        app.clicks.push_back((x - area.x, y - area.y));
+                    }
+                }
+            }
         }
     }
 
@@ -900,6 +981,18 @@ impl Desktop {
             _ => {}
         }
         self.canvas.flush();
+    }
+
+    /// Put a graphic app's new picture on screen (if it's the app shown).
+    fn present(&mut self, id: TaskId) {
+        let area = self.app_frame.inset(1);
+        let visible = self.view == View::App(id);
+        let Some(app) = self.apps.iter_mut().find(|a| a.id == id) else { return };
+        let Some(img) = &app.image else { return };
+        if app.image_changed && visible {
+            self.canvas.blit_rgb(area, &img.px, img.w);
+        }
+        app.image_changed = false;
     }
 
     fn viewed_target(&self) -> Target {
@@ -1040,7 +1133,11 @@ impl Desktop {
             return Step::Handled;
         }
         if !app.waiting {
-            return Step::Handled; // it isn't asking for anything right now
+            // A graphic app reads keys with screen.key(); keep them for it.
+            if app.image.is_some() && app.keys.len() < MAX_QUEUED {
+                app.keys.push_back(k);
+            }
+            return Step::Handled;
         }
         match k {
             b'\r' | b'\n' => {

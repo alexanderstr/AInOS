@@ -221,7 +221,7 @@ impl Parser {
         if full == "os.path" {
             return Ok(Rc::from("os.path"));
         }
-        if full.contains('.') || !crate::MODULES.contains(&full.as_str()) {
+        if full.contains('.') || !(crate::MODULES.contains(&full.as_str()) || full == crate::SCREEN) {
             return Err(Error::syntax(
                 line,
                 &format!("'import {full}' is not available in SeedOS programs. Available: {}", crate::MODULES.join(", ")),

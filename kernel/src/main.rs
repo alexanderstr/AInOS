@@ -6,7 +6,8 @@
 //! — screen, serial port, disk, memory, CPU cores, crash handling — is done here.
 //!
 //! Files: main.rs (boot) · shell.rs (commands) · ai.rs (language model,
-//! plain-language requests) · apps.rs (running programs) · storage.rs +
+//! plain-language requests) · apps.rs (running programs) · appscreen.rs
+//! (graphics for programs) · storage.rs +
 //! virtio.rs (data disk) · console.rs + uart.rs (text in/out) · smp.rs
 //! (CPU cores) · heap.rs · timer.rs · exceptions.rs · desktop.rs + canvas.rs
 //! (the graphic shell) · tasks.rs (apps running side by side) · input.rs
@@ -27,6 +28,7 @@ macro_rules! say {
 
 mod ai;
 mod apps;
+mod appscreen;
 mod canvas;
 mod claude_api;
 mod clock;

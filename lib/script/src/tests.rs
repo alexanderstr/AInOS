@@ -379,3 +379,10 @@ fn unknown_names_found_before_running() {
         }
     }
 }
+
+#[test]
+fn import_screen_is_allowed_with_the_capability() {
+    let src = "import screen\nprint(type(screen))\n";
+    assert!(output_with(src, &[], &["screen"]).contains("module"), "{}", output_with(src, &[], &["screen"]));
+    assert!(output(src, &[]).contains("ImportError"));
+}

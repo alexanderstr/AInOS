@@ -239,6 +239,13 @@ impl<'h> Interp<'h> {
                     } else {
                         (module, alias)
                     };
+                    // `import screen`: a module the Host provides (allowed by the
+                    // program's `requires`) — needs no import, but models write one.
+                    if module == crate::SCREEN && self.allowed(module) {
+                        let alias = alias.clone();
+                        self.set(&alias, Value::Module(Rc::from(module)), frame);
+                        continue;
+                    }
                     let m = crate::library::module(module).ok_or_else(|| self.err("ImportError", &format!("no module named '{module}'")))?;
                     let alias = alias.clone();
                     self.set(&alias, Value::Lib(m), frame);
