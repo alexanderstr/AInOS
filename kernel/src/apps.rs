@@ -244,7 +244,8 @@ impl Host for KernelHost {
 
     /// The CPU's tick counter differs every run: a fine starting value for `random`.
     fn entropy(&mut self) -> u64 {
-        crate::timer::ticks().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        // Real randomness if there's a virtio-rng device; the counter otherwise.
+        crate::rng::u64().unwrap_or_else(|| crate::timer::ticks().wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
 }
 

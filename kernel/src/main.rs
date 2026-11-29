@@ -25,9 +25,11 @@ macro_rules! say {
 
 mod ai;
 mod apps;
+mod clock;
 mod console;
 mod exceptions;
 mod heap;
+mod rng;
 mod shell;
 mod smp;
 mod storage;
@@ -89,6 +91,7 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     // Wake the other CPU cores; they join the LLM worker pool.
     let cores = smp::start_cores() + 1;
     let disk = storage::init();
+    let random = rng::init();
 
     // Finish the boot splash: start the language model while it's visible.
     let brain = ai::start(info);
@@ -104,6 +107,11 @@ extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Ok(mb) => say!("Data disk: {mb} MB (/apps, /home, /system). Programs: {}.", apps::list().len()),
         Err(e) => say!("Data disk: not available ({e}). Nothing can be saved."),
     }
+    match clock::now() {
+        Some(t) => say!("Clock: {}.", clock::format(t)),
+        None => say!("Clock: none (no PL031 clock chip)."),
+    }
+    say!("Random numbers: {}.", if random { "virtio-rng (from the Mac)" } else { "none (no virtio-rng device)" });
     ai::describe(&brain);
     say!("Type what you want, or 'help'. (Type in the terminal: the serial console.)\n");
 

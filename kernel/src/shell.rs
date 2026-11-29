@@ -2,7 +2,7 @@
 //! hand it to the AI as a plain-language request.
 
 use crate::ai::{self, Brain};
-use crate::{apps, console, heap, storage};
+use crate::{apps, clock, console, heap, rng, storage};
 use aex::Aex;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -38,6 +38,8 @@ pub fn run(info: &BootInfo, mut brain: Result<Brain, &'static str>) -> ! {
             },
             "ai" => ai::answer(&mut brain, arg),
             "mem" => mem(info),
+            "date" => date(),
+            "random" => random(),
             "crash" => crash(),
             // A program's name runs it: "calculator"
             name if arg.is_empty() && storage::with(|d| Ok(d.exists(&apps::path_of(name)))).unwrap_or(false) => apps::run(name),
@@ -58,8 +60,27 @@ fn help() {
     say!("  mkdir <folder>    make a folder                rm <path>      delete a file or empty folder");
     say!("  mv <from> <to>    rename or move               inspect <file> show an AEX file");
     say!("  boot              files preloaded at boot      mem            memory map and heap");
+    say!("  date              the date and time (UTC)      random         random numbers from the Mac");
     say!("  clear             clear the screen             crash          test the crash handler");
     say!("In a program: type quit (or press Ctrl-C) to go back to seed>.");
+}
+
+fn date() {
+    match clock::now() {
+        Some(t) => say!("{}", clock::format(t)),
+        None => say!("date: no clock chip (PL031) found"),
+    }
+}
+
+fn random() {
+    let mut bytes = [0u8; 16];
+    if !rng::fill(&mut bytes) {
+        return say!("random: no random number device (virtio-rng) found");
+    }
+    let hex: String = bytes.iter().map(|b| alloc::format!("{b:02x}")).collect();
+    say!("16 random bytes: {hex}");
+    let n = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+    say!("dice roll: {}", n % 6 + 1);
 }
 
 fn ls(path: &str) {

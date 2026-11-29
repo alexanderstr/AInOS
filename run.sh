@@ -70,6 +70,7 @@ COMMON="
   -device virtio-blk-pci,drive=disk
   -drive if=none,id=data,format=raw,file=build/data.img
   -device virtio-blk-device,drive=data
+  -device virtio-rng-device
   -global virtio-mmio.force-legacy=false
 "
 
